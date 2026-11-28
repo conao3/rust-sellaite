@@ -9,12 +9,14 @@ user's cursor or focus. See `README.md` for the goal.
 - `nix develop` — the development shell: the Rust toolchain, Lean and
   leanfran, the Wayland tools the desktop uses (`sway`, `grim`, `wayvnc`,
   `foot`; Linux only), and `SELLAITE_NOVNC_DIR` pointing at nixpkgs' noVNC.
-- `make check` — the single verification entry point: `nix fmt -- --ci`,
+- `make check` — the verification entry point of CI: `nix fmt -- --ci`,
   `cargo clippy --all-targets -- -D warnings`, the Lean proofs
-  (`lake -d lean build --wfail`), the theorem audit
-  (`lake -d audit build --wfail`), the check that `.leanfran` and `lean`
+  (`lake -d lean build --wfail`), the check that `.leanfran` and `lean`
   match the sources, and `cargo test`. CI runs it as
   `nix develop --command make check`, followed by `nix build`.
+- `make audit` — the leanassay audit of the theorems
+  (`lake -d audit build --wfail`), run on the developer's machine after a
+  change to a generated function or a theorem.
 - `make format` — format every file with treefmt (`nixfmt`, `rustfmt`).
 - `nix run` — build and run the `sellaite` binary. The package is Linux
   only; on `aarch64-darwin` the flake has the devShell but no package.
@@ -51,9 +53,9 @@ user's cursor or focus. See `README.md` for the goal.
   `structuredContent` when a result has it.
 - Every generated function that Rust calls lands in the same change with a
   theorem about a property its callers rely on, and with a `#assay` line in
-  `audit/`. `make check` runs `lake -d lean build --wfail`,
-  `lake -d audit build --wfail`, and checks that `.leanfran` and `lean` match
-  the sources.
+  `audit/`. `make check` runs `lake -d lean build --wfail` and checks that
+  `.leanfran` and `lean` match the sources; `make audit` runs the `#assay`
+  lines.
 
 ### `src/keymap.rs` (`pub mod model`)
 

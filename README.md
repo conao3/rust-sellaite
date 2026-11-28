@@ -413,7 +413,8 @@ Run `sellaite help`, `sellaite desktop help`, or
 
 ```sh
 nix develop      # Rust, cargo-deny, Lean, leanfran, sway, grim, wayvnc, noVNC
-make check       # formatting, clippy, dependency checks, Lean proofs and audit, Rust tests
+make check       # formatting, clippy, dependency checks, Lean proofs, Rust tests
+make audit       # leanassay on the theorems, after changing a generated function or a theorem
 nix build        # build the sellaite binary
 nix run          # run it
 ```
