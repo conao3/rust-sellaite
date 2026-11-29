@@ -10,6 +10,7 @@ repository = "https://github.com/conao3/rust-sellaite"
 homepage = "https://github.com/conao3/rust-sellaite"
 keywords = ["mcp", "wayland", "sway", "computer-use", "automation"]
 categories = ["command-line-utilities", "gui"]
+exclude = ["/images", "/docs/assets"]
 
 [dependencies]
 async-graphql = { version = "7", default-features = false }
