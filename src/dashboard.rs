@@ -557,6 +557,14 @@ async fn control_vnc(
         let mut name = vec![0u8; name as usize];
         vnc.read_exact(&mut name).await?;
         vnc.write_all(encodings).await?;
+        let extended_mouse_buttons = (-316_i32).to_be_bytes();
+        if encodings
+            .get(4..)
+            .is_some_and(|ids| ids.as_chunks::<4>().0.contains(&extended_mouse_buttons))
+        {
+            let request_one_pixel = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+            vnc.write_all(&request_one_pixel).await?;
+        }
         Ok(vnc)
     };
     let vnc = tokio::time::timeout(Duration::from_secs(2), handshake)

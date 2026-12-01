@@ -13,7 +13,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use common::{Mcp, wait_for};
-use first_seat::FirstSeatClient;
+use first_seat::{Event, FirstSeatClient};
 
 struct Dashboard {
     child: Child,
@@ -628,6 +628,7 @@ fn a_client_that_binds_only_the_first_seat_gets_the_agent_and_the_take_over_inpu
     let spectator = "d".repeat(32);
     let mut tab_owner = dashboard_vnc(&dashboard, &id, &owner);
     let mut tab_spectator = dashboard_vnc(&dashboard, &id, &spectator);
+    send_vnc(tab_owner.get_mut(), &[2, 0, 0, 1, 0xff, 0xff, 0xfe, 0xc4]);
     let taken = takeover(&dashboard, &id, "takeOverDesktop", &owner);
     assert_eq!(
         taken["data"]["takeOverDesktop"]["ownsTakeover"], true,
@@ -635,21 +636,46 @@ fn a_client_that_binds_only_the_first_seat_gets_the_agent_and_the_take_over_inpu
     );
     send_vnc(tab_spectator.get_mut(), &[5, 1, 1, 144, 1, 44]);
     send_vnc(tab_spectator.get_mut(), &[5, 0, 1, 144, 1, 44]);
+    for extended_mask in [1, 2] {
+        send_vnc(
+            tab_owner.get_mut(),
+            &[5, 0x80, 1, 144, 1, 44, extended_mask],
+        );
+        send_vnc(tab_owner.get_mut(), &[5, 0, 1, 144, 1, 44]);
+    }
     send_vnc(tab_owner.get_mut(), &[5, 1, 1, 144, 1, 44]);
     send_vnc(tab_owner.get_mut(), &[5, 0, 1, 144, 1, 44]);
     wait_for("the owner's click to reach the client", || {
-        (client.buttons() == clicks + 1).then_some(())
+        (client.buttons() == clicks + 3).then_some(())
     });
     send_vnc(tab_owner.get_mut(), &[4, 1, 0, 0, 0, 0, 0, 0x61]);
     send_vnc(tab_owner.get_mut(), &[4, 0, 0, 0, 0, 0, 0, 0x61]);
     wait_for("the owner's key to reach the client", || {
         (client.keys() == 3).then_some(())
     });
+
+    send_vnc(tab_owner.get_mut(), &[5, 0x04, 1, 144, 1, 44]);
+    send_vnc(tab_owner.get_mut(), &[5, 0, 1, 144, 1, 44]);
+    wait_for("the owner's right-click after Back and Forward", || {
+        client
+            .events()
+            .contains(&Event::Button(0x111))
+            .then_some(())
+    });
     std::thread::sleep(Duration::from_millis(300));
+    let owner_buttons = client
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Button(button) => Some(button),
+            _ => None,
+        })
+        .skip(clicks)
+        .collect::<Vec<_>>();
     assert_eq!(
-        client.buttons(),
-        clicks + 1,
-        "the spectator's click reached the client"
+        owner_buttons,
+        [0x116, 0x115, 0x110, 0x111],
+        "the client should receive the owner's Back, Forward, Left and Right buttons"
     );
 
     let returned = takeover(&dashboard, &id, "giveBackDesktop", &owner);
@@ -663,7 +689,7 @@ fn a_client_that_binds_only_the_first_seat_gets_the_agent_and_the_take_over_inpu
     mcp.call("click", json!({"x": 400, "y": 300}));
     wait_for(
         "the agent's click after Give back to reach the client",
-        || (client.buttons() == clicks + 2).then_some(()),
+        || (client.buttons() == clicks + owner_buttons.len() + 1).then_some(()),
     );
     drop(tab_owner);
     drop(tab_spectator);

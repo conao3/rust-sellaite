@@ -177,7 +177,9 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   messages (`client_message`): it drops input messages unless the connection
   owns the Take over, and sends the owner's input to its own RFB connection
   to `vnc-control.sock` (`control_vnc`, opened at the first owned input,
-  replaying the last `SetEncodings`, its output discarded), so Take over input
+  replaying the last `SetEncodings` and requesting a 1x1 framebuffer update
+  when extended mouse buttons `-316` are present so neatvnc enables 7-byte
+  pointer events, its output discarded), so Take over input
   arrives on `seat0`.
   Export the schema with `cargo run --quiet -- schema get-sdl --output text`.
   `make check` verifies the export against `schema.graphql`.
