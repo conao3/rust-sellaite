@@ -301,6 +301,69 @@ fn on_path(program: &str) -> bool {
 }
 
 #[test]
+fn launch_opens_a_wayland_window_without_xwayland() {
+    let mut mcp = Mcp::spawn_with_env([("DISPLAY", ":sellaite-user-display")]);
+    let info = mcp.call("start_desktop", json!({"xwayland": false}))["structuredContent"].clone();
+    let result = mcp.call(
+        "launch",
+        json!({"argv": ["foot", "--app-id", "wayland-only", "sleep", "60"], "wait_for_window": true}),
+    );
+    let launched = &result["structuredContent"];
+    let foot = launched["Pid"].as_u64().unwrap();
+    let environment = std::fs::read(format!("/proc/{foot}/environ")).unwrap();
+
+    let swaysock = Path::new(info["Swaysock"].as_str().unwrap());
+    let sway_pid = swaysock
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.rsplit_once('.'))
+        .and_then(|(_, pid)| pid.parse::<u32>().ok())
+        .expect("sway PID in the IPC socket name");
+    let sway_fds: Vec<_> = std::fs::read_dir(format!("/proc/{sway_pid}/fd"))
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .collect();
+    let unix_sockets = std::fs::read_to_string(format!("/proc/{sway_pid}/net/unix")).unwrap();
+    let sway_sockets: Vec<_> = unix_sockets
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let inode = fields.nth(6)?;
+            let path = fields.next()?;
+            sway_fds
+                .contains(&PathBuf::from(format!("socket:[{inode}]")))
+                .then_some(path)
+        })
+        .collect();
+    let runtime_dir = Path::new(info["XdgRuntimeDir"].as_str().unwrap());
+    let config = std::fs::read_to_string(runtime_dir.join("sway.config")).unwrap();
+    mcp.call("stop_desktop", json!({}));
+
+    assert!(
+        sway_sockets.contains(&swaysock.to_str().unwrap()),
+        "{sway_sockets:?}"
+    );
+    assert!(
+        !sway_sockets
+            .iter()
+            .any(|path| path.trim_start_matches('@').starts_with("/tmp/.X11-unix/")),
+        "sway opened an X11 display socket: {sway_sockets:?}"
+    );
+    assert!(
+        config.lines().any(|line| line == "xwayland disable"),
+        "{config}"
+    );
+    assert_eq!(launched["Window"]["AppId"], "wayland-only", "{launched}");
+    assert_eq!(launched["Window"]["Pid"], foot);
+    assert!(
+        !environment
+            .split(|&byte| byte == 0)
+            .any(|entry| entry.starts_with(b"DISPLAY=")),
+        "foot inherited DISPLAY"
+    );
+}
+
+#[test]
 fn launch_opens_an_x11_window_through_the_desktops_xwayland() {
     if !on_path("Xwayland") {
         use std::io::Write;

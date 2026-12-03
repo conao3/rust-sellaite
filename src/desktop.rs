@@ -30,6 +30,7 @@ pub struct Desktop {
     swaysock: PathBuf,
     width: u32,
     height: u32,
+    xwayland: bool,
     input: SeatInput,
     _user_devices: SeatInput,
     launched: Vec<Child>,
@@ -52,14 +53,18 @@ pub struct Info {
     pub height: u32,
 }
 
-fn sway_config(width: u32, height: u32) -> String {
-    format!(
+fn sway_config(width: u32, height: u32, xwayland: bool) -> String {
+    let mut config = format!(
         "output HEADLESS-1 resolution {width}x{height} position 0 0\n\
          default_orientation horizontal\n\
          focus_follows_mouse no\n\
          seat {AGENT_SEAT} fallback false\n\
          seat {USER_SEAT} fallback true\n"
-    )
+    );
+    if !xwayland {
+        config.push_str("xwayland disable\n");
+    }
+    config
 }
 
 fn find_entry(dir: &Path, matches: impl Fn(&str) -> bool) -> Option<String> {
@@ -116,23 +121,24 @@ fn runtime_state(width: u32, height: u32, wayland_display: Option<String>) -> ru
 }
 
 impl Desktop {
-    pub fn start(width: u32, height: u32) -> Result<Self, String> {
+    pub fn start(width: u32, height: u32, xwayland: bool) -> Result<Self, String> {
         if width == 0 || height == 0 {
             return Err("width and height must be positive".to_string());
         }
         let (cleanup, runtime_dir) = runtime::Cleanup::start()?;
         runtime::write_state(&runtime_dir, &runtime_state(width, height, None))?;
-        Self::start_in(runtime_dir, width, height, cleanup)
+        Self::start_in(runtime_dir, width, height, xwayland, cleanup)
     }
 
     fn start_in(
         runtime_dir: PathBuf,
         width: u32,
         height: u32,
+        xwayland: bool,
         cleanup: runtime::Cleanup,
     ) -> Result<Self, String> {
         let config = runtime_dir.join("sway.config");
-        fs::write(&config, sway_config(width, height)).map_err(|e| e.to_string())?;
+        fs::write(&config, sway_config(width, height, xwayland)).map_err(|e| e.to_string())?;
         let log_path = runtime_dir.join("sway.log");
         let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
         let mut command = Command::new("sway");
@@ -198,6 +204,7 @@ impl Desktop {
             swaysock,
             width,
             height,
+            xwayland,
             input,
             _user_devices: user_devices,
             launched: Vec::new(),
@@ -396,7 +403,11 @@ impl Desktop {
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
-        let display = launch::xwayland_display(self.sway.id());
+        let display = if self.xwayland {
+            launch::xwayland_display(self.sway.id())
+        } else {
+            None
+        };
         if let Some(display) = &display {
             command.env("DISPLAY", display);
         }
@@ -511,5 +522,24 @@ impl Drop for Desktop {
             stop_child(wayvnc);
         }
         stop_child(&mut self.sway);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sway_config_disables_xwayland_only_when_requested() {
+        let defaults = "output HEADLESS-1 resolution 640x480 position 0 0\n\
+                        default_orientation horizontal\n\
+                        focus_follows_mouse no\n\
+                        seat seat0 fallback false\n\
+                        seat user fallback true\n";
+        assert_eq!(sway_config(640, 480, true), defaults);
+        assert_eq!(
+            sway_config(640, 480, false),
+            format!("{defaults}xwayland disable\n")
+        );
     }
 }

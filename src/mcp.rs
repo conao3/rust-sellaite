@@ -40,7 +40,8 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "width": {"type": "integer", "minimum": 1, "description": "Width in pixels (default 1280)"},
-                    "height": {"type": "integer", "minimum": 1, "description": "Height in pixels (default 720)"}
+                    "height": {"type": "integer", "minimum": 1, "description": "Height in pixels (default 720)"},
+                    "xwayland": {"type": ["boolean", "null"], "default": true, "description": "Enable Xwayland for X11 applications (default true)"}
                 },
                 "additionalProperties": false
             }
@@ -169,6 +170,15 @@ fn dimension(args: &Value, key: &str, default: u32) -> Result<u32, String> {
     }
 }
 
+fn boolean(args: &Value, key: &str, default: bool) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("{key} must be a boolean")),
+    }
+}
+
 impl Server {
     fn take_notes(&self) -> Vec<String> {
         self.desktop
@@ -222,7 +232,8 @@ impl Server {
                 }
                 let width = dimension(args, "width", DEFAULT_WIDTH)?;
                 let height = dimension(args, "height", DEFAULT_HEIGHT)?;
-                let desktop = Desktop::start(width, height)?;
+                let xwayland = boolean(args, "xwayland", true)?;
+                let desktop = Desktop::start(width, height, xwayland)?;
                 let info = desktop.info();
                 self.desktop = Some(desktop);
                 let body = json!({
@@ -255,12 +266,7 @@ impl Server {
                             .collect()
                     })
                     .ok_or_else(|| "argv must be an array of strings".to_string())?;
-                let wait = match args.get("wait_for_window") {
-                    None | Some(Value::Null) => false,
-                    Some(v) => v
-                        .as_bool()
-                        .ok_or_else(|| "wait_for_window must be a boolean".to_string())?,
-                };
+                let wait = boolean(args, "wait_for_window", false)?;
                 let timeout = bounded(
                     args,
                     "timeout_ms",
@@ -466,6 +472,31 @@ mod tests {
                 "key"
             ]
         );
+    }
+
+    #[test]
+    fn xwayland_defaults_to_enabled() {
+        for arguments in [
+            json!({}),
+            json!({"xwayland": null}),
+            json!({"xwayland": true}),
+        ] {
+            assert_eq!(boolean(&arguments, "xwayland", true), Ok(true));
+        }
+        assert_eq!(
+            boolean(&json!({"xwayland": false}), "xwayland", true),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn start_desktop_rejects_non_boolean_xwayland_values() {
+        let mut server = Server::default();
+        for value in [json!("false"), json!(0), json!([]), json!({})] {
+            let result = server.call_tool("start_desktop", &json!({"xwayland": value}));
+            assert_eq!(result["isError"], true);
+            assert_eq!(result["content"][0]["text"], "xwayland must be a boolean");
+        }
     }
 
     #[test]
