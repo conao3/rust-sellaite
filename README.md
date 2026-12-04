@@ -32,6 +32,10 @@ The agent talks to sellaite over MCP (`start_desktop`, `launch`, `screenshot`, `
 
 The name comes from the mineral sellaite, read as the Latin *sella* (seat).
 
+![The dashboard listing 9 running agent desktops side by side, with the selected desktop running Emacs](images/multi-desktop.png)
+
+*The dashboard watching 9 agent desktops running side by side, with one agent testing an Emacs package.*
+
 ## Status
 
 Early development. The MCP server runs 1 desktop with an agent seat and a user seat. The dashboard shows each desktop in the browser, sends notes to its agent and pauses it. It can also take over input and approve sensitive click and type requests.
