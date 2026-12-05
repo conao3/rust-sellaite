@@ -33,4 +33,4 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.14", default-features = false, features = ["res"] }
 
 [build-dependencies]
-leanfran-build = "=0.14.0"
+leanfran-build = "=0.15.0"
