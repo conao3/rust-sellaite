@@ -172,8 +172,12 @@ fn agent_input_stays_on_the_agent_seat() {
         "alt+Tab on the agent seat moved the user seat"
     );
     mcp.call("type", json!({"text": "a"}));
-    let text = format!("{text}a");
-    wait_for("a in termB", || {
+    for keys in ["Shift+a", "shift+a", "a", "A", "shift+A"] {
+        mcp.call("key", json!({"keys": keys}));
+    }
+    mcp.call("type", json!({"text": "A"}));
+    let text = format!("{text}aAAaAAA");
+    wait_for("a, the shifted chords and A in termB", || {
         (std::fs::read_to_string(&log_b).unwrap() == text).then_some(())
     });
     assert_eq!(std::fs::read_to_string(&log_a).unwrap(), "");

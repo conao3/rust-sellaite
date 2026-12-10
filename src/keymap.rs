@@ -256,6 +256,14 @@ fn keysym(c: char) -> String {
     }
 }
 
+fn levels(c: char) -> String {
+    if c.is_ascii_lowercase() {
+        format!("{}, {}", keysym(c), keysym(c.to_ascii_uppercase()))
+    } else {
+        keysym(c)
+    }
+}
+
 pub fn source(chars: &[char]) -> String {
     let mut keys: Vec<(String, Option<String>)> = MODIFIER_KEYS
         .iter()
@@ -267,17 +275,17 @@ pub fn source(chars: &[char]) -> String {
         })
         .collect();
     keys.extend(named_keysyms().map(|k| (k, None)));
-    keys.extend(chars.iter().map(|c| (keysym(*c), None)));
+    keys.extend(chars.iter().map(|c| (levels(*c), None)));
     render(&keys)
 }
 
 fn render(keys: &[(String, Option<String>)]) -> String {
     let mut codes = String::new();
     let mut symbols = String::new();
-    for (i, (keysym, modifier)) in keys.iter().enumerate() {
+    for (i, (levels, modifier)) in keys.iter().enumerate() {
         let code = FIRST_KEYCODE + i as u32;
         codes.push_str(&format!("    <K{code}> = {code};\n"));
-        symbols.push_str(&format!("    key <K{code}> {{ [ {keysym} ] }};\n"));
+        symbols.push_str(&format!("    key <K{code}> {{ [ {levels} ] }};\n"));
         if let Some(modifier) = modifier {
             symbols.push_str(&format!("    modifier_map {modifier} {{ <K{code}> }};\n"));
         }
@@ -362,8 +370,13 @@ mod tests {
         assert!(source.contains("key <K13> { [ Delete ] };"));
         assert!(source.contains("key <K48> { [ F24 ] };"));
         assert!(source.contains("key <K49> { [ U0020 ] };"));
-        assert!(source.contains("key <K114> { [ U0061 ] };"));
+        assert!(source.contains("key <K82> { [ U0041 ] };"));
+        assert!(source.contains("key <K113> { [ U0060 ] };"));
+        assert!(source.contains("key <K114> { [ U0061, U0041 ] };"));
+        assert!(source.contains("key <K139> { [ U007A, U005A ] };"));
+        assert!(source.contains("key <K140> { [ U007B ] };"));
         assert!(source.contains("key <K144> { [ Return ] };"));
         assert!(source.contains("key <K148> { [ U3042 ] };"));
+        assert!(super::source(&layout(&['é'])).contains("key <K148> { [ U00E9 ] };"));
     }
 }

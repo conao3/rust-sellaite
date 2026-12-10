@@ -67,7 +67,15 @@ to 40), and then one key per character of `keymap::layout piece`, which is
 `slots (base ++ piece)`. `keymap::base` holds printable ASCII, `\n`, `\t`,
 backspace and escape and stays a fixed prefix of every layout (the unit
 test `the_layout_keeps_the_base_keys_in_place`), so only the characters
-outside it are bound per piece. `SeatInput` uploads a keymap
+outside it are bound per piece. The key of each ASCII lowercase letter has
+its capital on the second level (`key <K114> { [ U0061, U0041 ] };`), which
+xkbcommon and Xwayland's xkbcomp both type `ALPHABETIC`, so `key` with
+`shift+a` gives `A` and keeps Control and the other modifiers. `type`
+presses keys with no modifier, so `a` stays `a`, and `A` keeps a one-level
+key of its own, which `type` of `A` and `key` with `A` or `shift+A` press.
+Other characters keep one level: the shifted
+symbols of punctuation and digits depend on the layout, and their own
+keys already type them. `SeatInput` uploads a keymap
 only when its source differs from the last one, so ASCII text and every
 chord except a non-ASCII character use one keymap that never changes.
 X11 clients decode a key event with the keymap Xwayland holds when they
@@ -96,8 +104,8 @@ interprets in the keymap that sway serializes for it. Rust calls `split`,
   `slots` and `evdevKey`: 26 mutants, 24 killed, no holes, 1 stillborn, and
   1 untested (`seen ++ [c]` turned into `[c] ++ seen`, which `chunksFrom`
   only reads by membership and length, so the output is the same).
-- Outside the audit: `keysym`, `layout`, `named_key`, `char_key` and
-  `source` in Rust, which place the keys and render the keymap as xkb text.
+- Outside the audit: `keysym`, `levels`, `layout`, `named_key`, `char_key`
+  and `source` in Rust, which place the keys and render the keymap as xkb text.
   The unit tests `the_layout_keeps_the_base_keys_in_place` and
   `keymap_names_unicode_control_named_and_modifier_keys` and the headless
   sway tests check them.
@@ -228,7 +236,8 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   through MCP, and checks with `swaymsg -t get_seats` that `user` keeps its
   focus. `ctrl+l` and `Return` must arrive in the agent's terminal as `^L`
   and a newline, and `alt+Tab`, bound in sway to `focus right`, must move
-  only the agent seat's focus. `nix build`
+  only the agent seat's focus. `Shift+a`, `shift+a`, `a`, `A` and `shift+A`
+  must then arrive as `AAaAA`. `nix build`
   runs it in the sandbox, so `nativeCheckInputs` carries `sway-unwrapped`,
   `grim` and `foot`, and `FONTCONFIG_FILE` points at a fixed font set.
 - `tests/launch.rs` launches foot with `wait_for_window`, checks that the
@@ -241,7 +250,8 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   and that its `DISPLAY` is the Xwayland display whose `/tmp/.X<n>-lock`
   holds the desktop's sway PID, not the `DISPLAY` of the MCP server. xterm
   runs `cat` into a file; the test types `discarded`, presses `ctrl+u`,
-  types printable ASCII with shifted symbols, presses `Return` with no
+  types printable ASCII with shifted symbols, presses `Shift+a`, `shift+a`,
+  `a`, `A` and `shift+A` (`AAaAA`) and `Return` with no
   sleep, and checks that the file holds exactly the text and a newline, and
   that `type` and `key` refuse characters outside `keymap::base` while the
   X11 window has the agent seat's focus. It fails when `launch` does not set
@@ -249,7 +259,8 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   (Xwayland rejects them and xterm reads the US layout), and when `layout`
   puts the piece before `keymap::base`, so that each call rebinds the keys
   the previous call pressed (`discarded` and `ctrl+u` then arrive as other
-  characters). It is skipped only when `Xwayland` is not on `PATH`. The devShell and `nativeCheckInputs` carry
+  characters), and when the letter keys have no Shift level (`Shift+a` then
+  arrives as `a`). It is skipped only when `Xwayland` is not on `PATH`. The devShell and `nativeCheckInputs` carry
   `xwayland` and `xterm`.
 - `tests/dashboard.rs` checks pause end to end: stale runtime directories
   are removed when `mcp serve` starts, the agent's `click`, `type` and `key`

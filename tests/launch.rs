@@ -425,6 +425,9 @@ fn launch_opens_an_x11_window_through_the_desktops_xwayland() {
     mcp.call("type", json!({"text": "discarded"}));
     mcp.call("key", json!({"keys": "ctrl+u"}));
     mcp.call("type", json!({"text": text}));
+    for keys in ["Shift+a", "shift+a", "a", "A", "shift+A"] {
+        mcp.call("key", json!({"keys": keys}));
+    }
     mcp.call("key", json!({"keys": "Return"}));
     let deadline = Instant::now() + Duration::from_secs(20);
     let typed = loop {
@@ -436,7 +439,7 @@ fn launch_opens_an_x11_window_through_the_desktops_xwayland() {
     };
     assert_eq!(
         typed,
-        format!("{text}\n"),
+        format!("{text}AAaAA\n"),
         "xterm received other characters"
     );
     let message = error_text(&mut mcp, "type", json!({"text": "café ü"}));
