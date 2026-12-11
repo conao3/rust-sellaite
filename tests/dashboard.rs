@@ -840,6 +840,61 @@ fn a_note_reaches_the_next_tool_call_of_its_desktop_once() {
     second.call("stop_desktop", json!({}));
 }
 
+fn create_note_from_stdin(id: &str, stdin: Stdio) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_sellaite"))
+        .args(["desktop", "create-note", "--desktop-id", id])
+        .args(["--text", "file:///dev/stdin"])
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn pending_notes(child: Child) -> Value {
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["PendingNotes"].clone()
+}
+
+#[test]
+fn create_note_reads_file_dev_stdin_from_a_pipe_and_a_socket() {
+    let mut mcp = Mcp::spawn();
+    let id =
+        mcp.call("start_desktop", json!({"width": 640, "height": 480}))["structuredContent"]["Id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    let mut piped = create_note_from_stdin(&id, Stdio::piped());
+    piped
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"from a pipe\n")
+        .unwrap();
+    assert_eq!(pending_notes(piped), 1);
+
+    let (mut writer, reader) = UnixStream::pair().unwrap();
+    writer.write_all(b"from a socket\n").unwrap();
+    drop(writer);
+    let socket = create_note_from_stdin(&id, Stdio::from(std::os::fd::OwnedFd::from(reader)));
+    assert_eq!(pending_notes(socket), 2);
+
+    let result = mcp.call("wait", json!({"milliseconds": 0}));
+    assert_eq!(
+        notes_in(&result),
+        ["from a pipe", "from a socket"],
+        "{result}"
+    );
+    mcp.call("stop_desktop", json!({}));
+}
+
 #[test]
 fn risky_input_waits_for_the_matching_dashboard_decision() {
     let fixture = tempfile::tempdir().unwrap();
