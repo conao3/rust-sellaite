@@ -90,6 +90,10 @@ fn desktop_id(value: &str) -> Result<String, String> {
 
 fn parameter_text(value: &str) -> Result<String, String> {
     match value.strip_prefix("file://") {
+        Some(path @ ("/dev/stdin" | "/proc/self/fd/0")) => {
+            std::io::read_to_string(std::io::stdin())
+                .map_err(|error| format!("cannot read {path}: {error}"))
+        }
         Some(path) => {
             std::fs::read_to_string(path).map_err(|error| format!("cannot read {path}: {error}"))
         }
