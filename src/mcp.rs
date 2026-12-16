@@ -47,6 +47,11 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "get_desktop_status",
+            "description": "Inspect the desktop's dimensions, pause reason and the liveness of sway, both VNC workers and the user-seat watcher. Works while paused and sends no input.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
             "name": "stop_desktop",
             "description": "Stop the desktop and every application running in it.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
@@ -139,6 +144,10 @@ fn text_result(text: String) -> Value {
 
 fn error_result(message: String) -> Value {
     json!({"content": [{"type": "text", "text": message}], "isError": true})
+}
+
+fn rpc_error(id: &Value, code: i32, message: impl Into<String>) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
 }
 
 fn note_text(text: &str) -> String {
@@ -244,6 +253,20 @@ impl Server {
                     "WaylandDisplay": info.wayland_display,
                     "Swaysock": info.swaysock,
                     "VncSocket": info.vnc_socket,
+                });
+                let mut result = text_result(body.to_string());
+                result["structuredContent"] = body;
+                Ok(result)
+            }
+            "get_desktop_status" => {
+                let desktop = self.desktop()?;
+                let info = desktop.info();
+                let body = json!({
+                    "Id": info.id,
+                    "Width": info.width,
+                    "Height": info.height,
+                    "PauseReason": desktop.paused(),
+                    "Services": desktop.services(),
                 });
                 let mut result = text_result(body.to_string());
                 result["structuredContent"] = body;
@@ -388,35 +411,50 @@ impl Server {
     }
 
     pub fn handle(&mut self, message: &Value) -> Option<Value> {
-        let id = message.get("id")?.clone();
-        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let Some(method) = message
+            .get("method")
+            .and_then(Value::as_str)
+            .filter(|_| message["jsonrpc"] == "2.0")
+        else {
+            return Some(rpc_error(&Value::Null, -32600, "invalid request"));
+        };
+        let id = message.get("id")?;
+        if !matches!(id, Value::Number(_) | Value::String(_)) {
+            return Some(rpc_error(&Value::Null, -32600, "invalid request ID"));
+        }
+        let empty = json!({});
+        let params = message.get("params").unwrap_or(&empty);
+        if !params.is_object() {
+            return Some(rpc_error(id, -32602, "params must be an object"));
+        }
         let result = match method {
             "initialize" => {
                 let requested = params.get("protocolVersion").and_then(Value::as_str);
                 let version = requested
                     .filter(|v| PROTOCOL_VERSIONS.contains(v))
                     .unwrap_or(PROTOCOL_VERSIONS[0]);
-                Ok(json!({
+                json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "sellaite", "version": env!("CARGO_PKG_VERSION")},
                     "instructions": INSTRUCTIONS
-                }))
+                })
             }
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "ping" => json!({}),
+            "tools/list" => json!({"tools": tools()}),
             "tools/call" => {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                Ok(self.call_tool(name, &args))
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return Some(rpc_error(id, -32602, "tool name must be a string"));
+                };
+                let args = params.get("arguments").unwrap_or(&empty);
+                if !args.is_object() {
+                    return Some(rpc_error(id, -32602, "tool arguments must be an object"));
+                }
+                self.call_tool(name, args)
             }
-            other => Err(json!({"code": -32601, "message": format!("method not found: {other}")})),
+            other => return Some(rpc_error(id, -32601, format!("method not found: {other}"))),
         };
-        Some(match result {
-            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-            Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
-        })
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
     pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
@@ -427,11 +465,7 @@ impl Server {
             }
             let response = match serde_json::from_str::<Value>(&line) {
                 Ok(message) => self.handle(&message),
-                Err(e) => Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": {"code": -32700, "message": format!("parse error: {e}")}
-                })),
+                Err(e) => Some(rpc_error(&Value::Null, -32700, format!("parse error: {e}"))),
             };
             if let Some(response) = response {
                 writeln!(output, "{response}")?;
@@ -462,6 +496,7 @@ mod tests {
             names,
             [
                 "start_desktop",
+                "get_desktop_status",
                 "stop_desktop",
                 "launch",
                 "wait",
@@ -512,6 +547,16 @@ mod tests {
     }
 
     #[test]
+    fn desktop_status_explains_when_no_desktop_is_running() {
+        let result = Server::default().call_tool("get_desktop_status", &json!({}));
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            "no desktop is running; call start_desktop first"
+        );
+    }
+
+    #[test]
     fn wait_is_capped() {
         let mut server = Server::default();
         let mut call = |ms: u64| {
@@ -543,6 +588,57 @@ mod tests {
         assert_eq!(version(&mut server, "2025-11-25"), "2025-11-25");
         assert_eq!(version(&mut server, "2025-06-18"), "2025-06-18");
         assert_eq!(version(&mut server, "2099-01-01"), "2025-11-25");
+    }
+
+    #[test]
+    fn stdio_recovers_from_invalid_messages_without_dispatching_them() {
+        let mut server = Server::default();
+        let input = concat!(
+            "{\n",
+            "[]\n",
+            r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping","params":[]}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wait","arguments":[]}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":5,"method":"demo"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":"ping","method":"ping"}"#,
+            "\n",
+        );
+        let mut output = Vec::new();
+        server.serve(input.as_bytes(), &mut output).unwrap();
+        let responses: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let codes = responses
+            .iter()
+            .filter_map(|response| response["error"]["code"].as_i64())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            codes,
+            [
+                -32700, -32600, -32600, -32600, -32602, -32602, -32602, -32601
+            ]
+        );
+        assert_eq!(responses.len(), 9);
+        assert_eq!(responses[0]["id"], Value::Null);
+        assert_eq!(responses[3]["id"], Value::Null);
+        assert_eq!(responses[4]["id"], 2);
+        assert_eq!(responses[6]["id"], 4);
+        assert_eq!(
+            responses[8],
+            json!({"jsonrpc":"2.0","id":"ping","result":{}})
+        );
     }
 
     #[test]

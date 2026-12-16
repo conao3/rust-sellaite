@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
 use crate::chord::{Chord, Key};
 use crate::idle;
 use crate::input::{Button, SeatInput};
@@ -23,9 +25,10 @@ const LAUNCH_LOG: &str = "launch.log";
 
 pub struct Desktop {
     runtime_dir: PathBuf,
-    sway: Child,
-    wayvnc: Vec<Child>,
     watcher: Option<idle::Watcher>,
+    viewer: Option<ManagedChild>,
+    controller: Option<ManagedChild>,
+    sway: ManagedChild,
     wayland_display: String,
     swaysock: PathBuf,
     width: u32,
@@ -51,6 +54,34 @@ pub struct Info {
     pub vnc_socket: PathBuf,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Services {
+    sway_running: bool,
+    viewer_running: bool,
+    controller_running: bool,
+    idle_watcher_running: bool,
+}
+
+// The compositor and VNC workers must stop even if desktop startup fails.
+struct ManagedChild(Child);
+
+impl ManagedChild {
+    fn start(command: &mut Command, what: &str) -> Result<Self, String> {
+        spawn_child(command, what).map(Self)
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for ManagedChild {
+    fn drop(&mut self) {
+        stop_child(&mut self.0);
+    }
 }
 
 fn sway_config(width: u32, height: u32, xwayland: bool) -> String {
@@ -100,12 +131,19 @@ fn spawn_child(command: &mut Command, what: &str) -> Result<Child, String> {
 }
 
 fn stop_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }
     let deadline = Instant::now() + STOP_TIMEOUT;
-    while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => break,
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -155,10 +193,14 @@ impl Desktop {
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
-        let mut sway = spawn_child(&mut command, "sway (package: sway)")?;
+        let mut sway = ManagedChild::start(&mut command, "sway (package: sway)")?;
         let deadline = Instant::now() + START_TIMEOUT;
         let (wayland_display, swaysock) = loop {
-            if let Ok(Some(status)) = sway.try_wait() {
+            if let Some(status) = sway
+                .0
+                .try_wait()
+                .map_err(|e| format!("cannot poll sway: {e}"))?
+            {
                 return Err(format!(
                     "sway exited with {status}:\n{}",
                     log_tail(&log_path)
@@ -172,7 +214,6 @@ impl Desktop {
                 break (display, runtime_dir.join(sock));
             }
             if Instant::now() > deadline {
-                stop_child(&mut sway);
                 return Err(format!(
                     "sway did not open its sockets within {}s:\n{}",
                     START_TIMEOUT.as_secs(),
@@ -186,20 +227,19 @@ impl Desktop {
             AGENT_SEAT,
             width,
             height,
-        )
-        .inspect_err(|_| stop_child(&mut sway))?;
+        )?;
         let user_devices = SeatInput::connect(
             &runtime_dir.join(&wayland_display),
             USER_SEAT,
             width,
             height,
-        )
-        .inspect_err(|_| stop_child(&mut sway))?;
+        )?;
         let mut desktop = Self {
             runtime_dir,
-            sway,
-            wayvnc: Vec::new(),
             watcher: None,
+            viewer: None,
+            controller: None,
+            sway,
             wayland_display,
             swaysock,
             width,
@@ -210,7 +250,7 @@ impl Desktop {
             launched: Vec::new(),
             _cleanup: cleanup,
         };
-        desktop.watch_user_seat()?;
+        desktop.start_services()?;
         runtime::write_state(
             &desktop.runtime_dir,
             &runtime_state(width, height, Some(desktop.wayland_display.clone())),
@@ -218,29 +258,31 @@ impl Desktop {
         Ok(desktop)
     }
 
-    fn watch_user_seat(&mut self) -> Result<(), String> {
+    fn start_services(&mut self) -> Result<(), String> {
         self.watcher = Some(idle::watch(
             &self.runtime_dir.join(&self.wayland_display),
             USER_SEAT,
             AGENT_SEAT,
             &self.runtime_dir,
         )?);
-        self.start_wayvnc(USER_SEAT, runtime::VNC_SOCKET, "wayvncctl", "wayvnc.log")?;
-        self.start_wayvnc(
+        self.viewer =
+            Some(self.start_wayvnc(USER_SEAT, runtime::VNC_SOCKET, "wayvncctl", "wayvnc.log")?);
+        self.controller = Some(self.start_wayvnc(
             AGENT_SEAT,
             runtime::CONTROL_VNC_SOCKET,
             "wayvncctl-control",
             "wayvnc-control.log",
-        )
+        )?);
+        Ok(())
     }
 
     fn start_wayvnc(
-        &mut self,
+        &self,
         seat: &str,
         socket: &str,
         ctl: &str,
         log: &str,
-    ) -> Result<(), String> {
+    ) -> Result<ManagedChild, String> {
         let vnc_socket = self.runtime_dir.join(socket);
         let log_path = self.runtime_dir.join(log);
         let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
@@ -256,16 +298,21 @@ impl Desktop {
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
-        self.wayvnc
-            .push(spawn_child(&mut command, "wayvnc (package: wayvnc)")?);
-        let wayvnc = self.wayvnc.last_mut().unwrap();
+        let mut wayvnc = ManagedChild::start(&mut command, "wayvnc (package: wayvnc)")?;
         let deadline = Instant::now() + START_TIMEOUT;
-        while !vnc_socket.exists() {
-            if let Ok(Some(status)) = wayvnc.try_wait() {
+        loop {
+            if let Some(status) = wayvnc
+                .0
+                .try_wait()
+                .map_err(|e| format!("cannot poll wayvnc on {seat}: {e}"))?
+            {
                 return Err(format!(
-                    "wayvnc exited with {status}:\n{}",
+                    "wayvnc on {seat} exited with {status}:\n{}",
                     log_tail(&log_path)
                 ));
+            }
+            if vnc_socket.exists() {
+                return Ok(wayvnc);
             }
             if Instant::now() > deadline {
                 return Err(format!(
@@ -277,7 +324,6 @@ impl Desktop {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Ok(())
     }
 
     pub fn info(&self) -> Info {
@@ -291,6 +337,15 @@ impl Desktop {
             vnc_socket: self.runtime_dir.join(runtime::VNC_SOCKET),
             width: self.width,
             height: self.height,
+        }
+    }
+
+    pub fn services(&mut self) -> Services {
+        Services {
+            sway_running: self.sway.running(),
+            viewer_running: self.viewer.as_mut().is_some_and(ManagedChild::running),
+            controller_running: self.controller.as_mut().is_some_and(ManagedChild::running),
+            idle_watcher_running: self.watcher.as_ref().is_some_and(idle::Watcher::running),
         }
     }
 
@@ -404,7 +459,7 @@ impl Desktop {
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
         let display = if self.xwayland {
-            launch::xwayland_display(self.sway.id())
+            launch::xwayland_display(self.sway.0.id())
         } else {
             None
         };
@@ -517,17 +572,28 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.stop_launched();
-        self.watcher = None;
-        for wayvnc in &mut self.wayvnc {
-            stop_child(wayvnc);
-        }
-        stop_child(&mut self.sway);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_child_reaps_the_worker_on_drop() {
+        let mut worker = ManagedChild::start(Command::new("sleep").arg("60"), "sleep").unwrap();
+        assert!(worker.running());
+        let pid = worker.0.id() as libc::pid_t;
+        drop(worker);
+        assert_eq!(
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+    }
 
     #[test]
     fn sway_config_disables_xwayland_only_when_requested() {

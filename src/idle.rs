@@ -26,6 +26,14 @@ pub struct Watcher {
     thread: Option<JoinHandle<()>>,
 }
 
+impl Watcher {
+    pub fn running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+}
+
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

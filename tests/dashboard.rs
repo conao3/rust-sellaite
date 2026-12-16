@@ -312,6 +312,19 @@ fn the_user_seat_pauses_the_agent_and_the_dashboard_resumes_it() {
     let id = info["Id"].as_str().unwrap().to_string();
     let vnc_socket = PathBuf::from(info["VncSocket"].as_str().unwrap());
     let runtime_dir = vnc_socket.parent().unwrap().to_path_buf();
+    let status = mcp.call("get_desktop_status", json!({}));
+    assert_eq!(
+        status["structuredContent"],
+        json!({
+            "Id": id, "Width": 800, "Height": 600, "PauseReason": null,
+            "Services": {
+                "SwayRunning": true,
+                "ViewerRunning": true,
+                "ControllerRunning": true,
+                "IdleWatcherRunning": true,
+            }
+        })
+    );
     let dashboard = Dashboard::spawn();
 
     let (status, page) = dashboard.get("/");
@@ -360,6 +373,11 @@ fn the_user_seat_pauses_the_agent_and_the_dashboard_resumes_it() {
     assert!(
         desktop["PausedReason"].as_str().unwrap().contains("(user)"),
         "{desktop}"
+    );
+    let status = mcp.call("get_desktop_status", json!({}));
+    assert_eq!(
+        status["structuredContent"]["PauseReason"],
+        desktop["PausedReason"],
     );
     for (tool, arguments) in [
         ("click", json!({"x": 1, "y": 1})),
