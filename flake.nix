@@ -1,6 +1,11 @@
 {
   description = "sellaite: a desktop and an input seat of its own for an AI computer-use agent";
   inputs = {
+    leankeel = {
+      url = "github:conao3/rust-leankeel/a5815bf6a1432902444e14514e26b9421ea0a1f0";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.leanfran.follows = "leanfran";
+    };
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
     treefmt-nix = {
@@ -49,6 +54,7 @@
           };
           devShells.default = pkgs.mkShell {
             packages = [
+              inputs.leankeel.packages.${system}.default
               pkgs.cargo
               pkgs.cargo-deny
               pkgs.rustc

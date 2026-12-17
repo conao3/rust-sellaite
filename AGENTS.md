@@ -6,17 +6,16 @@ user's cursor or focus. See `README.md` for the goal.
 
 ## Commands
 
-- `nix develop` — the development shell: the Rust toolchain, Lean and
-  leanfran, the Wayland tools the desktop uses (`sway`, `grim`, `wayvnc`,
-  `foot`; Linux only), and `SELLAITE_NOVNC_DIR` pointing at nixpkgs' noVNC.
-- `make check` — the verification entry point of CI: `nix fmt -- --ci`,
-  `cargo clippy --all-targets -- -D warnings`, the Lean proofs
-  (`lake -d lean build --wfail`), the check that `.leanfran` and `lean`
-  match the sources, and `cargo test`. CI runs it as
-  `nix develop --command make check`, followed by `nix build`.
-- `make audit` — the leanassay audit of the theorems
-  (`lake -d audit build --wfail`), run on the developer's machine after a
-  change to a generated function or a theorem.
+- `nix develop` provides the Rust toolchain, Lean, leanfran, leankeel and
+  the desktop's Wayland tools (`sway`, `grim`, `wayvnc` and `foot` on Linux).
+  It sets `SELLAITE_NOVNC_DIR` to nixpkgs' noVNC.
+- `make check` checks formatting, Clippy, Rust dependencies, Lean proofs,
+  proof hygiene, generated files and the exported schema, then runs
+  `cargo test`. CI runs `nix develop --command make check` followed by
+  `nix build`.
+- `make audit` runs `lake -d audit build --wfail` with lean-leanassay at
+  `bec28b8c18267608db23af7d22b989170011a2d2`. Run it after changing a
+  generated function or a theorem.
 - `make format` — format every file with treefmt (`nixfmt`, `rustfmt`).
 - `nix run` — build and run the `sellaite` binary. The package is Linux
   only; on `aarch64-darwin` the flake has the devShell but no package.
@@ -53,9 +52,9 @@ user's cursor or focus. See `README.md` for the goal.
   `structuredContent` when a result has it.
 - Every generated function that Rust calls lands in the same change with a
   theorem about a property its callers rely on, and with a `#assay` line in
-  `audit/`. `make check` runs `lake -d lean build --wfail` and checks that
-  `.leanfran` and `lean` match the sources; `make audit` runs the `#assay`
-  lines.
+  `audit/`. After building the Lean proofs, `make check` checks
+  `lean/LeanRustGen` with leankeel using the six deny rules in `leankeel.toml`.
+  It also checks that `.leanfran` and `lean` match the sources.
 
 ### `src/keymap.rs` (`pub mod model`)
 
@@ -101,9 +100,10 @@ interprets in the keymap that sway serializes for it. Rust calls `split`,
   (`evdevKey_isSome`), and the key `k` of `c` is positive and slot `k - 1`
   holds `c` (`evdevKey_slot`), so distinct characters get distinct keys.
 - `#assay` (`audit/Audit/Keymap.lean`) on `split`, its worker `chunksFrom`,
-  `slots` and `evdevKey`: 26 mutants, 24 killed, no holes, 1 stillborn, and
-  1 untested (`seen ++ [c]` turned into `[c] ++ seen`, which `chunksFrom`
-  only reads by membership and length, so the output is the same).
+  `slots` and `evdevKey` covers 26 mutants. It reports 24 killed, 1 stillborn,
+  1 equivalent, and 0 holes, untested mutants or timeouts. The equivalent mutant replaces
+  `seen ++ [c]` with `[c] ++ seen`. `chunksFrom` reads only membership and
+  length from `seen`.
 - Outside the audit: `keysym`, `levels`, `layout`, `named_key`, `char_key`
   and `source` in Rust, which place the keys and render the keymap as xkb text.
   The unit tests `the_layout_keeps_the_base_keys_in_place` and
@@ -132,11 +132,10 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   Mod5 (`bit_xkbName`). `keymap::source` writes `m.xkbName` in the
   `modifier_map` of each modifier key, so the mask and the keymap agree.
 - `#assay` (`audit/Audit/Chord.lean`) on `chord`, `piecesFrom`, `pieces`,
-  `mask`, `Modifier.bit` and `Modifier.xkbName`: 57 mutants, 53 killed, no
-  holes, 3 stillborn, and 1 reported equivalent (`ps.any` turned into
-  `ps.all` in `chord`), which differs only on texts with a `+` beside an
-  empty part; random inputs rarely hold a `+`, and the unit test
-  `rejects_empty_parts_and_unknown_names` rejects `ctrl+` and `+l`.
+  `mask`, `Modifier.bit` and `Modifier.xkbName` covers 57 mutants. It reports
+  54 killed, 3 stillborn, and 0 holes, untested mutants, equivalent mutants or
+  timeouts. The generator samples leading, trailing and repeated separators,
+  which exercise the rejection of empty parts.
 - Outside the audit: the modifier and key name tables in Rust (`modifier`,
   `named_key`), and the rest of `keymap::source`. The unit tests in `src/chord.rs`
   and `src/keymap.rs` and the headless sway test check them.
@@ -320,12 +319,9 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   when the login check is removed.
 - The flake uses `sway-unwrapped`: the nixpkgs `sway` wrapper starts
   `dbus-run-session`, which fails where no D-Bus daemon is installed. Its
-  wlroots carries `nix/wlroots-xwayland-map-on-associate.patch` (upstream
-  wlroots 08a9f9f1, not in 0.20.2), which maps an X11 surface whose first
-  buffer arrived before the X11 `WL_SURFACE_SERIAL` message. Without it the
-  xterm test of `tests/launch.rs` failed in 20 of 450 runs with
-  `mapped no window`, and the X window stays mapped on the X side with
-  `WM_STATE` Normal while sway has no view of it.
+  wlroots carries `nix/wlroots-xwayland-map-on-associate.patch`, which maps
+  an X11 surface when its first buffer arrives before the X11
+  `WL_SURFACE_SERIAL` message.
 - For a sway without that patch, `launch::Remapper` recovers such a window
   while `launch` waits for a window (with `wait_for_window`, and in the
   60 s focus watch without it). Once the desktop's Xwayland runs (a process
@@ -335,10 +331,4 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   override-redirect, owned by the launched process tree (XRes client PID,
   else `_NET_WM_PID`) and absent from the `window` fields of the xwayland
   nodes of `get_tree` for 500 ms is unmapped and mapped again, which gives
-  it a new wl_surface, and the check repeats until the deadline. In a
-  healthy launch the view appeared at most 117 ms after xterm started (1000
-  launches). Measured with the same test binary and the sway of nixpkgs
-  (`PATH=<sway-unwrapped>/bin:$PATH`), interleaved, 950 runs each of the
-  xterm test: 4 `mapped no window` with the sellaite of 3dcc929 and 0 with
-  the recovery, which fired in 4 runs; with the patched sway and with foot
-  it fired in none of 450 runs each.
+  it a new wl_surface. The check repeats until the deadline.
