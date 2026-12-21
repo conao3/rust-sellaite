@@ -29,13 +29,8 @@
         { pkgs, system, ... }:
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
-          sway = pkgs.sway-unwrapped.override {
-            wlroots_0_20 = pkgs.wlroots_0_20.overrideAttrs (old: {
-              patches = (old.patches or [ ]) ++ [ ./nix/wlroots-xwayland-map-on-associate.patch ];
-            });
-          };
           desktopTools = [
-            sway
+            pkgs.sway-unwrapped
             pkgs.grim
             pkgs.python3
             pkgs.coreutils

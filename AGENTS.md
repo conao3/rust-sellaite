@@ -319,7 +319,7 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   when the login check is removed.
 - The flake uses `sway-unwrapped`: the nixpkgs `sway` wrapper starts
   `dbus-run-session`, which fails where no D-Bus daemon is installed. Its
-  wlroots carries `nix/wlroots-xwayland-map-on-associate.patch`, which maps
+  wlroots 0.20.3 includes the upstream fix, which maps
   an X11 surface when its first buffer arrives before the X11
   `WL_SURFACE_SERIAL` message.
 - For a sway without that patch, `launch::Remapper` recovers such a window
