@@ -18,8 +18,8 @@ case "$1" in
         if [[ -n $(getcap /usr/bin/sway) ]]; then
             setcap -r /usr/bin/sway
         fi
-        curl -fsSL -o /tmp/novnc.tar.gz https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.6.0
-        echo '5066103959ef4e9b10f37e5a148627360dd8414e4cf8a7db92bdbd022e728aaa  /tmp/novnc.tar.gz' | sha256sum -c -
+        curl -fsSL -o /tmp/novnc.tar.gz https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.7.0
+        echo 'b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6  /tmp/novnc.tar.gz' | sha256sum -c -
         install -d /usr/share/novnc
         tar -xzf /tmp/novnc.tar.gz --strip-components=1 -C /usr/share/novnc
         ;;

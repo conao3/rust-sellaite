@@ -163,7 +163,7 @@ containing `core/rfb.js` with `--novnc-dir` or `SELLAITE_NOVNC_DIR`:
 
 ```sh
 mkdir -p "$HOME/.local/share/novnc"
-curl -fsSL https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.6.0 \
+curl -fsSL https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.7.0 \
   | tar -xz --strip-components=1 -C "$HOME/.local/share/novnc"
 export SELLAITE_NOVNC_DIR="$HOME/.local/share/novnc"
 ```
