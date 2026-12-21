@@ -1,4 +1,4 @@
-import Assay
+import Leanassay
 import LeanRustGen.Embed.sellaite.h8018860ef218dbee.model
 
 open Plausible

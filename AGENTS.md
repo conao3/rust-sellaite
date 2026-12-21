@@ -14,7 +14,7 @@ user's cursor or focus. See `README.md` for the goal.
   `cargo test`. CI runs `nix develop --command make check` followed by
   `nix build`.
 - `make audit` runs `lake -d audit build --wfail` with lean-leanassay at
-  `bec28b8c18267608db23af7d22b989170011a2d2`. Run it after changing a
+  `da091b2d76c449ecb2894de1e7f9650c5a2edb0f`. Run it after changing a
   generated function or a theorem.
 - `make format` — format every file with treefmt (`nixfmt`, `rustfmt`).
 - `nix run` — build and run the `sellaite` binary. The package is Linux

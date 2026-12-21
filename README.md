@@ -426,7 +426,7 @@ nix run          # run it
 
 `make check` runs leankeel on `lean/LeanRustGen` after building the Lean proofs
 with warnings treated as errors. `make audit` uses lean-leanassay at
-`bec28b8c18267608db23af7d22b989170011a2d2`.
+`da091b2d76c449ecb2894de1e7f9650c5a2edb0f`.
 
 `make check` and CI check locked Rust dependencies for advisories and license
 requirements using cargo-deny. The headless sway tests exercise keyboard
