@@ -5,7 +5,6 @@ use async_graphql::{
     SimpleObject,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::{dashboard::SharedControl, runtime};
 
@@ -199,16 +198,18 @@ impl Mutation {
         decision: ApprovalDecision,
     ) -> Result<bool> {
         let dir = desktop_dir(&id)?;
-        let action = match decision.action {
-            ApprovalAction::Approve => "approve",
-            ApprovalAction::Reject => "reject",
-            ApprovalAction::Edit => "edit",
+        let decision = match (decision.action, decision.x, decision.y, decision.text) {
+            (ApprovalAction::Approve, None, None, None) => crate::approval::Decision::Approve,
+            (ApprovalAction::Reject, None, None, None) => crate::approval::Decision::Reject,
+            (ApprovalAction::Edit, Some(x), Some(y), None) => {
+                crate::approval::Decision::EditClick { x, y }
+            }
+            (ApprovalAction::Edit, None, None, Some(text)) => {
+                crate::approval::Decision::EditType { text }
+            }
+            _ => return Err(Error::new("invalid approval decision")),
         };
-        crate::approval::decide(
-            &dir,
-            &request_id,
-            &json!({"Action": action, "X": decision.x, "Y": decision.y, "Text": decision.text}),
-        )?;
+        crate::approval::decide(&dir, &request_id, &decision)?;
         Ok(true)
     }
 }

@@ -205,21 +205,33 @@ impl SeatInput {
         self.sync()
     }
 
-    pub fn type_text(&mut self, text: &str) -> Result<(), String> {
+    pub fn type_text(
+        &mut self,
+        text: &str,
+        mut should_stop: impl FnMut() -> Option<String>,
+    ) -> Result<(), String> {
         if text.is_empty() {
             return Ok(());
         }
         let chars: Vec<char> = text.chars().collect();
+        let mut typed = 0usize;
         for chunk in keymap::chunks(&chars) {
+            if let Some(reason) = should_stop() {
+                return Err(pause_during_type_error(typed, &reason));
+            }
             self.chars = keymap::layout(&chunk);
             self.upload_keymap()?;
             for c in &chunk {
+                if let Some(reason) = should_stop() {
+                    return Err(pause_during_type_error(typed, &reason));
+                }
                 let key =
                     keymap::char_key(&self.chars, *c).ok_or_else(|| format!("no key for {c:?}"))?;
                 let time = self.time();
                 self.keyboard.key(time, key, KEY_PRESSED);
                 self.keyboard.key(time, key, KEY_RELEASED);
                 self.sync()?;
+                typed += 1;
             }
         }
         Ok(())
@@ -259,6 +271,12 @@ impl SeatInput {
         self.uploaded = Some(source);
         self.sync()
     }
+}
+
+fn pause_during_type_error(typed: usize, reason: &str) -> String {
+    format!(
+        "the user paused the agent ({reason}) after typing {typed} characters; do not retry until the user resumes it from the sellaite dashboard"
+    )
 }
 
 fn keymap_fd(source: &str) -> Result<OwnedFd, String> {

@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::desktop::{AGENT_SEAT, Desktop};
@@ -53,38 +53,103 @@ impl Window {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Approve,
+    Reject,
+    EditClick { x: u32, y: u32 },
+    EditType { text: String },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct WireDecision {
+    action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+}
+
+impl Serialize for Decision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self {
+            Self::Approve => WireDecision {
+                action: "approve".into(),
+                x: None,
+                y: None,
+                text: None,
+            },
+            Self::Reject => WireDecision {
+                action: "reject".into(),
+                x: None,
+                y: None,
+                text: None,
+            },
+            Self::EditClick { x, y } => WireDecision {
+                action: "edit".into(),
+                x: Some(*x),
+                y: Some(*y),
+                text: None,
+            },
+            Self::EditType { text } => WireDecision {
+                action: "edit".into(),
+                x: None,
+                y: None,
+                text: Some(text.clone()),
+            },
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Decision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireDecision::deserialize(deserializer)?;
+        match (wire.action.as_str(), wire.x, wire.y, wire.text) {
+            ("approve", None, None, None) => Ok(Self::Approve),
+            ("reject", None, None, None) => Ok(Self::Reject),
+            ("edit", Some(x), Some(y), None) => Ok(Self::EditClick { x, y }),
+            ("edit", None, None, Some(text)) => Ok(Self::EditType { text }),
+            _ => Err(serde::de::Error::custom("invalid approval decision")),
+        }
+    }
+}
+
+fn ensure_not_paused(paused: Option<String>) -> Result<(), String> {
+    match paused {
+        Some(reason) => Err(format!("approval cancelled: {reason}")),
+        None => Ok(()),
+    }
+}
+
 pub fn pending(dir: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(dir.join(PENDING)).ok()?).ok()
 }
 
-pub fn decide(dir: &Path, id: &str, decision: &Value) -> Result<(), String> {
+pub fn decide(dir: &Path, id: &str, decision: &Decision) -> Result<(), String> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return Err("invalid approval Id".into());
     }
     let request = pending(dir)
         .filter(|request| request["Id"].as_str() == Some(id))
         .ok_or("approval request is no longer pending")?;
-    match decision["Action"].as_str() {
-        Some("approve" | "reject") => {}
-        Some("edit")
+    match decision {
+        Decision::Approve | Decision::Reject => {}
+        Decision::EditType { text }
             if request["Tool"] == "type"
-                && decision["Text"]
-                    .as_str()
-                    .is_some_and(|t| t.chars().count() <= crate::desktop::MAX_TYPE_CHARS) => {}
-        Some("edit") if request["Tool"] == "click" => {
+                && text.chars().count() <= crate::desktop::MAX_TYPE_CHARS => {}
+        Decision::EditClick { x, y } if request["Tool"] == "click" => {
             let state = crate::runtime::read_state(dir).ok_or("desktop unavailable")?;
-            if !decision["X"]
-                .as_u64()
-                .is_some_and(|x| x < u64::from(state.width))
-                || !decision["Y"]
-                    .as_u64()
-                    .is_some_and(|y| y < u64::from(state.height))
-            {
+            if *x >= state.width || *y >= state.height {
                 return Err("edited coordinates are outside the desktop".into());
             }
         }
         _ => return Err("invalid approval decision".into()),
     }
+    let encoded = serde_json::to_vec(decision).map_err(|e| e.to_string())?;
     let decision_dir = dir.join(format!("approval-{id}"));
     let lock = decision_dir.join("lock");
     // Keep the reservation in place until the MCP server removes the directory.
@@ -93,10 +158,7 @@ pub fn decide(dir: &Path, id: &str, decision: &Value) -> Result<(), String> {
         .create_new(true)
         .open(&lock)
         .map_err(|e| e.to_string())?;
-    let result = crate::runtime::write_atomically(
-        &decision_dir.join("decision"),
-        decision.to_string().as_bytes(),
-    );
+    let result = crate::runtime::write_atomically(&decision_dir.join("decision"), &encoded);
     if result.is_err() {
         let _ = fs::remove_file(lock);
     }
@@ -108,7 +170,7 @@ pub fn check(
     tool: &str,
     args: &Value,
     point: Option<(u32, u32)>,
-) -> Result<Value, String> {
+) -> Result<Option<Decision>, String> {
     let intent = crate::mcp::optional_str(args, "intent")?.unwrap_or("ordinary");
     let domain = crate::mcp::optional_str(args, "domain")?.unwrap_or("");
     let target = accessibility(desktop, point)?;
@@ -123,7 +185,7 @@ pub fn check(
         "ordinary" | "navigate" if tool == "click" && risky_button(role, name) => {
             "sensitive button"
         }
-        "ordinary" | "navigate" => return Ok(Value::Null),
+        "ordinary" | "navigate" => return Ok(None),
         _ => return Err("unknown action intent".into()),
     };
     let target = target.filter(|target| target.element.bounds.is_some()).ok_or(
@@ -161,41 +223,36 @@ pub fn check(
     }
     let started = Instant::now();
     let result = loop {
-        if let Some(reason) = desktop.paused() {
-            break Err(format!("approval cancelled: {reason}"));
+        if let Err(cancelled) = ensure_not_paused(desktop.paused()) {
+            break Err(cancelled);
         }
         if started.elapsed() >= TIMEOUT {
             break Err("approval timed out".into());
         }
         if let Ok(bytes) = fs::read(&response) {
-            break serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string());
+            break serde_json::from_slice::<Decision>(&bytes).map_err(|e| e.to_string());
         }
         std::thread::sleep(Duration::from_millis(100));
     };
     let _ = fs::remove_file(path);
     let _ = fs::remove_dir_all(decision_dir);
     let decision = result?;
-    if decision["Action"] == "reject" {
+    if decision == Decision::Reject {
         return Err("the user rejected the action".into());
     }
+    ensure_not_paused(desktop.paused())?;
     if desktop.screenshot()? != screen {
         return Err("desktop changed during approval; take a new screenshot".into());
     }
-    let approved_point = if point.is_some() && decision["Action"] == "edit" {
-        Some((
-            crate::mcp::coord_from(&decision, "X")?,
-            crate::mcp::coord_from(&decision, "Y")?,
-        ))
-    } else {
-        point
+    let approved_point = match (point, &decision) {
+        (Some(_), Decision::EditClick { x, y }) => Some((*x, *y)),
+        _ => point,
     };
     if accessibility(desktop, approved_point)? != Some(target) {
         return Err("input target changed during approval; take a new screenshot".into());
     }
-    if desktop.paused().is_some() {
-        return Err("desktop changed during approval; take a new screenshot".into());
-    }
-    Ok(decision)
+    ensure_not_paused(desktop.paused())?;
+    Ok(Some(decision))
 }
 
 fn allowed_domain(domain: &str) -> bool {
@@ -320,12 +377,21 @@ mod tests {
         fs::write(dir.path().join(PENDING), request.to_string()).unwrap();
         let decision_dir = dir.path().join("approval-123");
         fs::create_dir(&decision_dir).unwrap();
-        let decision = json!({"Action": "edit", "Text": "été\n日本"});
+        let decision = Decision::EditType {
+            text: "été\n日本".into(),
+        };
 
         decide(dir.path(), "123", &decision).unwrap();
 
         let written = fs::read(decision_dir.join("decision")).unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&written).unwrap(), decision);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&written).unwrap(),
+            json!({"Action": "edit", "Text": "été\n日本"})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Decision>(&written).unwrap(),
+            decision
+        );
         assert_eq!(pending(dir.path()), Some(request));
     }
 
@@ -339,9 +405,18 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                decide(dir.path(), bad, &json!({"Action": "approve"})),
+                decide(dir.path(), bad, &Decision::Approve),
                 Err("invalid approval Id".into())
             );
         }
+    }
+
+    #[test]
+    fn post_decision_pause_reports_approval_cancelled_with_reason() {
+        assert_eq!(ensure_not_paused(None), Ok(()));
+        assert_eq!(
+            ensure_not_paused(Some("the user pressed Stop in the dashboard".into())),
+            Err("approval cancelled: the user pressed Stop in the dashboard".into())
+        );
     }
 }

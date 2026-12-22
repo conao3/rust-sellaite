@@ -377,7 +377,8 @@ impl Desktop {
             return Err(format!("text must be at most {MAX_TYPE_CHARS} characters"));
         }
         self.refuse_outside_base_in_x11(text.chars())?;
-        self.input.type_text(text)
+        let runtime_dir = self.runtime_dir.clone();
+        self.input.type_text(text, || runtime::paused(&runtime_dir))
     }
 
     pub fn key(&mut self, chord: &Chord) -> Result<(), String> {
@@ -510,8 +511,9 @@ impl Desktop {
                     }
                     if Instant::now() >= deadline {
                         return Err(format!(
-                            "{program} (pid {pid}) is running but mapped no window within {} ms; stop_desktop stops it",
-                            timeout.as_millis()
+                            "{program} (pid {pid}) is running but mapped no window within {} ms; its output is in {}; stop_desktop stops it",
+                            timeout.as_millis(),
+                            log_path.display()
                         ));
                     }
                 }

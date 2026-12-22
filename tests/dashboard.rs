@@ -1163,3 +1163,76 @@ fn a_send_button_in_an_x11_window_waits_for_approval() {
     }
     mcp.call("stop_desktop", json!({}));
 }
+
+#[test]
+fn pausing_during_type_stops_remaining_characters() {
+    let mut mcp = Mcp::spawn();
+    let info = mcp.call("start_desktop", json!({"width": 640, "height": 480}))["structuredContent"]
+        .clone();
+    let id = info["Id"].as_str().unwrap().to_string();
+    let runtime_dir = PathBuf::from(info["XdgRuntimeDir"].as_str().unwrap());
+    let swaysock = info["Swaysock"].as_str().unwrap().to_string();
+
+    let out_of_bounds = mcp.request(
+        "tools/call",
+        json!({"name": "click", "arguments": {"x": 640, "y": 480}}),
+    );
+    assert!(is_error(&out_of_bounds), "{out_of_bounds}");
+    assert_eq!(
+        out_of_bounds["content"][0]["text"],
+        "click (640, 480) is outside the 640x480 desktop"
+    );
+
+    let client =
+        FirstSeatClient::connect(&runtime_dir.join(info["WaylandDisplay"].as_str().unwrap()));
+    wait_for("the client's window to map", || {
+        let tree = Command::new("swaymsg")
+            .args(["-r", "-s", &swaysock, "-t", "get_tree"])
+            .output()
+            .expect("run swaymsg");
+        let tree: Value = serde_json::from_slice(&tree.stdout).ok()?;
+        let width = view_width(&tree, first_seat::APP_ID)?;
+        (width > 400).then_some(())
+    });
+    wait_for("the agent's click to reach the client", || {
+        if client.buttons() > 0 {
+            return Some(());
+        }
+        mcp.call("click", json!({"x": 320, "y": 240}));
+        std::thread::sleep(Duration::from_millis(100));
+        None
+    });
+
+    let dashboard = Dashboard::spawn();
+    let total = 15_000usize;
+    let request = mcp.send_request(
+        "tools/call",
+        json!({"name": "type", "arguments": {"text": "a".repeat(total)}}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while client.keys() < 5 {
+        assert!(Instant::now() < deadline, "type never started sending keys");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (status, paused) = dashboard.control("pauseDesktop", &id, &dashboard.origin());
+    assert_eq!(status, 200);
+    assert_eq!(paused["data"]["pauseDesktop"]["id"], id);
+
+    let result = mcp.read_result(request);
+    assert!(is_error(&result), "type finished despite pause: {result}");
+    let message = result["content"][0]["text"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "the user paused the agent (the user pressed Stop in the dashboard) after typing "
+        ),
+        "{message}"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    let received = client.keys();
+    assert!(
+        received > 0 && received < total,
+        "expected partial typing, got {received}/{total}"
+    );
+    drop(client);
+    mcp.call("stop_desktop", json!({}));
+}

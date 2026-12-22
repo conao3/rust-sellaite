@@ -132,7 +132,8 @@ fn launch_opens_a_focused_window_and_stop_desktop_ends_every_launched_process() 
         json!({"argv": ["sleep", "602"], "wait_for_window": true, "timeout_ms": 300}),
     );
     assert!(
-        message.contains("mapped no window within 300 ms"),
+        message.contains("mapped no window within 300 ms")
+            && message.contains("; its output is in "),
         "{message}"
     );
     let message = error_text(

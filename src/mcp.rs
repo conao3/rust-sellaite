@@ -79,7 +79,7 @@ fn tools() -> Value {
         },
         {
             "name": "launch",
-            "description": "Start a program inside the desktop, detached, with the desktop's WAYLAND_DISPLAY, XDG_RUNTIME_DIR and SWAYSOCK, and its Xwayland DISPLAY when sway runs Xwayland, so X11 programs open too. stop_desktop stops it and every process it started. With wait_for_window, returns after a window of the program (or of a process it started) has mapped; a new window gets the agent seat's keyboard focus, so type and key can follow without a click. Returns Pid and, when waited, Window (Id, AppId, Pid, Name, and Class for an X11 window).",
+            "description": "Start a program inside the desktop, detached, with the desktop's WAYLAND_DISPLAY, XDG_RUNTIME_DIR and SWAYSOCK, and its Xwayland DISPLAY when sway runs Xwayland, so X11 programs open too. stop_desktop stops it and every process it started. With wait_for_window, returns after a window of the program (or of a process it started) has mapped; a new window gets the agent seat's keyboard focus, so type and key can follow without a click. Returns Pid, Log and, when waited, Window (Id, AppId, Pid, Name, and Class for an X11 window).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -103,7 +103,7 @@ fn tools() -> Value {
         },
         {
             "name": "wait_for_stable_screen",
-            "description": "Wait until sampled desktop screenshots match for quiet_ms. Use after a window maps or an action starts drawing. Increase quiet_ms for slow startup; this does not detect a shell prompt specifically.",
+            "description": "Wait until sampled desktop screenshots match for quiet_ms (timeout_ms must exceed quiet_ms). Use after a window maps or an action starts drawing. Increase quiet_ms for slow startup; this does not detect a shell prompt specifically.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -140,7 +140,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {"text": {"type": "string", "maxLength": MAX_TYPE_CHARS},
-                    "intent": {"type": "string", "enum": ["ordinary", "send", "submit", "purchase", "password", "navigate"], "description": "Declare sensitive actions, including clicking links that leave the allowed domains"},
+                    "intent": {"type": "string", "enum": ["ordinary", "send", "submit", "purchase", "password", "navigate"], "description": "Declare sensitive text entry, such as typing passwords, submitting forms, or entering URLs outside the allowed domains"},
                     "domain": {"type": "string", "description": "Destination hostname when intent is navigate"}},
                 "required": ["text"],
                 "additionalProperties": false
@@ -216,6 +216,15 @@ fn boolean(args: &Value, key: &str, default: bool) -> Result<bool, String> {
     }
 }
 
+fn check_click_bounds(x: u32, y: u32, width: u32, height: u32) -> Result<(), String> {
+    if x >= width || y >= height {
+        return Err(format!(
+            "click ({x}, {y}) is outside the {width}x{height} desktop"
+        ));
+    }
+    Ok(())
+}
+
 impl Server {
     fn take_notes(&self) -> Vec<String> {
         self.desktop
@@ -263,202 +272,215 @@ impl Server {
 
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "start_desktop" => {
-                check_allowed_keys(args, &["width", "height", "xwayland"])?;
-                let width = dimension(args, "width", DEFAULT_WIDTH, MAX_WIDTH)?;
-                let height = dimension(args, "height", DEFAULT_HEIGHT, MAX_HEIGHT)?;
-                let xwayland = boolean(args, "xwayland", true)?;
-                if self.desktop.is_some() {
-                    return Err("a desktop is already running; call stop_desktop first".into());
-                }
-                let desktop = Desktop::start(width, height, xwayland)?;
-                let info = desktop.info();
-                self.desktop = Some(desktop);
-                let body = json!({
-                    "Id": info.id,
-                    "Width": info.width,
-                    "Height": info.height,
-                    "XdgRuntimeDir": info.runtime_dir,
-                    "WaylandDisplay": info.wayland_display,
-                    "Swaysock": info.swaysock,
-                    "VncSocket": info.vnc_socket,
-                });
-                let mut result = text_result(body.to_string());
-                result["structuredContent"] = body;
-                Ok(result)
-            }
-            "get_desktop_status" => {
-                check_allowed_keys(args, &[])?;
-                let desktop = self.desktop()?;
-                let info = desktop.info();
-                let body = json!({
-                    "Id": info.id,
-                    "Width": info.width,
-                    "Height": info.height,
-                    "PauseReason": desktop.paused(),
-                    "Services": desktop.services(),
-                });
-                let mut result = text_result(body.to_string());
-                result["structuredContent"] = body;
-                Ok(result)
-            }
-            "stop_desktop" => {
-                check_allowed_keys(args, &[])?;
-                self.desktop
-                    .take()
-                    .ok_or_else(|| "no desktop is running".to_string())?;
-                Ok(text_result("stopped".into()))
-            }
-            "launch" => {
-                check_allowed_keys(args, &["argv", "wait_for_window", "timeout_ms"])?;
-                let argv: Vec<String> = args
-                    .get("argv")
-                    .and_then(Value::as_array)
-                    .and_then(|items| {
-                        items
-                            .iter()
-                            .map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .ok_or_else(|| "argv must be an array of strings".to_string())?;
-                if argv.is_empty() {
-                    return Err("argv must name a program".into());
-                }
-                let wait = boolean(args, "wait_for_window", false)?;
-                let timeout = bounded(
-                    args,
-                    "timeout_ms",
-                    Some(DEFAULT_WINDOW_TIMEOUT_MS),
-                    MAX_WINDOW_TIMEOUT_MS,
-                )?;
-                if timeout == 0 {
-                    return Err("timeout_ms must be positive".into());
-                }
-                let launched = self
-                    .input_desktop()?
-                    .launch(&argv, wait.then(|| Duration::from_millis(timeout)))?;
-                let mut body = json!({"Pid": launched.pid, "Log": launched.log});
-                if let Some(window) = launched.window {
-                    body["Window"] = json!({
-                        "Id": window["id"],
-                        "AppId": window["app_id"],
-                        "Pid": window["pid"],
-                        "Name": window["name"],
-                        "Class": window["window_properties"]["class"],
-                    });
-                }
-                let mut result = text_result(body.to_string());
-                result["structuredContent"] = body;
-                Ok(result)
-            }
-            "wait" => {
-                check_allowed_keys(args, &["milliseconds"])?;
-                let ms = bounded(args, "milliseconds", None, MAX_WAIT_MS)?;
-                std::thread::sleep(Duration::from_millis(ms));
-                Ok(text_result(format!("waited {ms} ms")))
-            }
-            "wait_for_stable_screen" => {
-                check_allowed_keys(args, &["quiet_ms", "timeout_ms"])?;
-                let quiet = bounded(args, "quiet_ms", Some(500), MAX_WAIT_MS)?;
-                let timeout = bounded(args, "timeout_ms", Some(10_000), MAX_WAIT_MS)?;
-                if quiet < 100 || timeout <= quiet {
-                    return Err(
-                        "quiet_ms must be at least 100 and timeout_ms must exceed quiet_ms".into(),
-                    );
-                }
-                let desktop = self.desktop()?;
-                let start = Instant::now();
-                let deadline = start + Duration::from_millis(timeout);
-                let mut previous = desktop.screenshot()?;
-                let mut unchanged_since = Instant::now();
-                loop {
-                    std::thread::sleep(
-                        Duration::from_millis(100)
-                            .min(deadline.saturating_duration_since(Instant::now())),
-                    );
-                    let current = desktop.screenshot()?;
-                    let now = Instant::now();
-                    if now > deadline {
-                        return Err(format!("screen did not settle within {timeout} ms"));
-                    }
-                    if current != previous {
-                        previous = current;
-                        unchanged_since = now;
-                    } else if now.duration_since(unchanged_since) >= Duration::from_millis(quiet) {
-                        return Ok(text_result(format!(
-                            "screen settled in {} ms",
-                            start.elapsed().as_millis()
-                        )));
-                    }
-                }
-            }
-            "screenshot" => {
-                check_allowed_keys(args, &[])?;
-                let png = self.desktop()?.screenshot()?;
-                let data = base64::engine::general_purpose::STANDARD.encode(png);
-                Ok(json!({"content": [{"type": "image", "data": data, "mimeType": "image/png"}]}))
-            }
-            "click" => {
-                check_allowed_keys(args, &["x", "y", "button", "intent", "domain"])?;
-                let (x, y) = (coord_from(args, "x")?, coord_from(args, "y")?);
-                let button = match optional_str(args, "button")? {
-                    None => Button::Left,
-                    Some(name) => Button::parse(name)?,
-                };
-                let _ = optional_str(args, "intent")?;
-                let _ = optional_str(args, "domain")?;
-                let desktop = self.input_desktop()?;
-                let info = desktop.info();
-                if x >= info.width || y >= info.height {
-                    return Err("click is outside the desktop".into());
-                }
-                let decision = approval::check(desktop, name, args, Some((x, y)))?;
-                let (x, y) = if decision["Action"] == "edit" {
-                    (coord_from(&decision, "X")?, coord_from(&decision, "Y")?)
-                } else {
-                    (x, y)
-                };
-                desktop.click(x, y, button)?;
-                Ok(text_result(format!("clicked at ({x}, {y})")))
-            }
-            "type" => {
-                check_allowed_keys(args, &["text", "intent", "domain"])?;
-                let text = args
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "text must be a string".to_string())?;
-                if text.chars().count() > MAX_TYPE_CHARS {
-                    return Err(format!("text must be at most {MAX_TYPE_CHARS} characters"));
-                }
-                let _ = optional_str(args, "intent")?;
-                let _ = optional_str(args, "domain")?;
-                let desktop = self.input_desktop()?;
-                let decision = approval::check(desktop, name, args, None)?;
-                let text = decision["Text"]
-                    .as_str()
-                    .filter(|_| decision["Action"] == "edit")
-                    .unwrap_or(text);
-                desktop.type_text(text)?;
-                Ok(text_result(format!(
-                    "typed {} characters",
-                    text.chars().count()
-                )))
-            }
-            "key" => {
-                check_allowed_keys(args, &["keys"])?;
-                let keys = args
-                    .get("keys")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "keys must be a string".to_string())?;
-                if keys.chars().count() > MAX_KEY_LEN {
-                    return Err(format!("keys must be at most {MAX_KEY_LEN} characters"));
-                }
-                let chord = chord::parse(keys)?;
-                self.input_desktop()?.key(&chord)?;
-                Ok(text_result(format!("pressed {keys}")))
-            }
+            "start_desktop" => self.call_start_desktop(args),
+            "get_desktop_status" => self.call_get_desktop_status(args),
+            "stop_desktop" => self.call_stop_desktop(args),
+            "launch" => self.call_launch(args),
+            "wait" => self.call_wait(args),
+            "wait_for_stable_screen" => self.call_wait_for_stable_screen(args),
+            "screenshot" => self.call_screenshot(args),
+            "click" => self.call_click(args),
+            "type" => self.call_type(args),
+            "key" => self.call_key(args),
             other => Err(format!("unknown tool {other:?}")),
         }
+    }
+
+    fn call_start_desktop(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &["width", "height", "xwayland"])?;
+        let width = dimension(args, "width", DEFAULT_WIDTH, MAX_WIDTH)?;
+        let height = dimension(args, "height", DEFAULT_HEIGHT, MAX_HEIGHT)?;
+        let xwayland = boolean(args, "xwayland", true)?;
+        if self.desktop.is_some() {
+            return Err("a desktop is already running; call stop_desktop first".into());
+        }
+        let desktop = Desktop::start(width, height, xwayland)?;
+        let info = desktop.info();
+        self.desktop = Some(desktop);
+        let body = json!({
+            "Id": info.id,
+            "Width": info.width,
+            "Height": info.height,
+            "XdgRuntimeDir": info.runtime_dir,
+            "WaylandDisplay": info.wayland_display,
+            "Swaysock": info.swaysock,
+            "VncSocket": info.vnc_socket,
+        });
+        let mut result = text_result(body.to_string());
+        result["structuredContent"] = body;
+        Ok(result)
+    }
+
+    fn call_get_desktop_status(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &[])?;
+        let desktop = self.desktop()?;
+        let info = desktop.info();
+        let body = json!({
+            "Id": info.id,
+            "Width": info.width,
+            "Height": info.height,
+            "PauseReason": desktop.paused(),
+            "Services": desktop.services(),
+        });
+        let mut result = text_result(body.to_string());
+        result["structuredContent"] = body;
+        Ok(result)
+    }
+
+    fn call_stop_desktop(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &[])?;
+        self.desktop
+            .take()
+            .ok_or_else(|| "no desktop is running".to_string())?;
+        Ok(text_result("stopped".into()))
+    }
+
+    fn call_launch(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &["argv", "wait_for_window", "timeout_ms"])?;
+        let argv: Vec<String> = args
+            .get("argv")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .ok_or_else(|| "argv must be an array of strings".to_string())?;
+        if argv.is_empty() {
+            return Err("argv must name a program".into());
+        }
+        let wait = boolean(args, "wait_for_window", false)?;
+        let timeout = bounded(
+            args,
+            "timeout_ms",
+            Some(DEFAULT_WINDOW_TIMEOUT_MS),
+            MAX_WINDOW_TIMEOUT_MS,
+        )?;
+        if timeout == 0 {
+            return Err("timeout_ms must be positive".into());
+        }
+        let launched = self
+            .input_desktop()?
+            .launch(&argv, wait.then(|| Duration::from_millis(timeout)))?;
+        let mut body = json!({"Pid": launched.pid, "Log": launched.log});
+        if let Some(window) = launched.window {
+            body["Window"] = json!({
+                "Id": window["id"],
+                "AppId": window["app_id"],
+                "Pid": window["pid"],
+                "Name": window["name"],
+                "Class": window["window_properties"]["class"],
+            });
+        }
+        let mut result = text_result(body.to_string());
+        result["structuredContent"] = body;
+        Ok(result)
+    }
+
+    fn call_wait(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &["milliseconds"])?;
+        let ms = bounded(args, "milliseconds", None, MAX_WAIT_MS)?;
+        std::thread::sleep(Duration::from_millis(ms));
+        Ok(text_result(format!("waited {ms} ms")))
+    }
+
+    fn call_wait_for_stable_screen(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &["quiet_ms", "timeout_ms"])?;
+        let quiet = bounded(args, "quiet_ms", Some(500), MAX_WAIT_MS)?;
+        let timeout = bounded(args, "timeout_ms", Some(10_000), MAX_WAIT_MS)?;
+        if quiet < 100 || timeout <= quiet {
+            return Err("quiet_ms must be at least 100 and timeout_ms must exceed quiet_ms".into());
+        }
+        let desktop = self.desktop()?;
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(timeout);
+        let mut previous = desktop.screenshot()?;
+        let mut unchanged_since = Instant::now();
+        loop {
+            std::thread::sleep(
+                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+            );
+            let current = desktop.screenshot()?;
+            let now = Instant::now();
+            if now > deadline {
+                return Err(format!("screen did not settle within {timeout} ms"));
+            }
+            if current != previous {
+                previous = current;
+                unchanged_since = now;
+            } else if now.duration_since(unchanged_since) >= Duration::from_millis(quiet) {
+                return Ok(text_result(format!(
+                    "screen settled in {} ms",
+                    start.elapsed().as_millis()
+                )));
+            }
+        }
+    }
+
+    fn call_screenshot(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &[])?;
+        let png = self.desktop()?.screenshot()?;
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        Ok(json!({"content": [{"type": "image", "data": data, "mimeType": "image/png"}]}))
+    }
+
+    fn call_click(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &["x", "y", "button", "intent", "domain"])?;
+        let (x, y) = (coord_from(args, "x")?, coord_from(args, "y")?);
+        let button = match optional_str(args, "button")? {
+            None => Button::Left,
+            Some(name) => Button::parse(name)?,
+        };
+        let _ = optional_str(args, "intent")?;
+        let _ = optional_str(args, "domain")?;
+        let desktop = self.input_desktop()?;
+        let info = desktop.info();
+        check_click_bounds(x, y, info.width, info.height)?;
+        let (x, y) = match approval::check(desktop, "click", args, Some((x, y)))? {
+            Some(approval::Decision::EditClick { x, y }) => (x, y),
+            _ => (x, y),
+        };
+        desktop.click(x, y, button)?;
+        Ok(text_result(format!("clicked at ({x}, {y})")))
+    }
+
+    fn call_type(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &["text", "intent", "domain"])?;
+        let text = args
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "text must be a string".to_string())?;
+        if text.chars().count() > MAX_TYPE_CHARS {
+            return Err(format!("text must be at most {MAX_TYPE_CHARS} characters"));
+        }
+        let _ = optional_str(args, "intent")?;
+        let _ = optional_str(args, "domain")?;
+        let desktop = self.input_desktop()?;
+        let decision = approval::check(desktop, "type", args, None)?;
+        let text = match &decision {
+            Some(approval::Decision::EditType { text }) => text.as_str(),
+            _ => text,
+        };
+        desktop.type_text(text)?;
+        Ok(text_result(format!(
+            "typed {} characters",
+            text.chars().count()
+        )))
+    }
+
+    fn call_key(&mut self, args: &Value) -> Result<Value, String> {
+        check_allowed_keys(args, &["keys"])?;
+        let keys = args
+            .get("keys")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "keys must be a string".to_string())?;
+        if keys.chars().count() > MAX_KEY_LEN {
+            return Err(format!("keys must be at most {MAX_KEY_LEN} characters"));
+        }
+        let chord = chord::parse(keys)?;
+        self.input_desktop()?.key(&chord)?;
+        Ok(text_result(format!("pressed {keys}")))
     }
 
     pub fn handle(&mut self, message: &Value) -> Option<Value> {
@@ -829,6 +851,41 @@ mod tests {
         assert_eq!(
             result["content"][0]["text"],
             format!("keys must be at most {MAX_KEY_LEN} characters")
+        );
+    }
+
+    #[test]
+    fn tool_descriptions_and_click_bounds_diagnostics_are_accurate() {
+        let mut server = Server::default();
+        let response = server
+            .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+            .unwrap();
+        let list = response["result"]["tools"].as_array().unwrap();
+        let tool = |name: &str| list.iter().find(|t| t["name"] == name).unwrap();
+
+        let launch_desc = tool("launch")["description"].as_str().unwrap();
+        assert!(launch_desc.contains("Log"), "{launch_desc}");
+
+        let stable_desc = tool("wait_for_stable_screen")["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            stable_desc.contains("timeout_ms must exceed quiet_ms"),
+            "{stable_desc}"
+        );
+
+        let type_intent_desc = tool("type")["inputSchema"]["properties"]["intent"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !type_intent_desc.contains("clicking links"),
+            "{type_intent_desc}"
+        );
+
+        assert_eq!(check_click_bounds(639, 479, 640, 480), Ok(()));
+        assert_eq!(
+            check_click_bounds(640, 480, 640, 480),
+            Err("click (640, 480) is outside the 640x480 desktop".into())
         );
     }
 }
