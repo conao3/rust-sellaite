@@ -17,6 +17,12 @@ pub const AGENT_SEAT: &str = "seat0";
 
 pub const USER_SEAT: &str = "user";
 
+pub const MAX_WIDTH: u32 = 7680;
+
+pub const MAX_HEIGHT: u32 = 4320;
+
+pub const MAX_TYPE_CHARS: usize = 65_536;
+
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -162,6 +168,11 @@ impl Desktop {
     pub fn start(width: u32, height: u32, xwayland: bool) -> Result<Self, String> {
         if width == 0 || height == 0 {
             return Err("width and height must be positive".to_string());
+        }
+        if width > MAX_WIDTH || height > MAX_HEIGHT {
+            return Err(format!(
+                "width and height must be at most {MAX_WIDTH}x{MAX_HEIGHT}"
+            ));
         }
         let (cleanup, runtime_dir) = runtime::Cleanup::start()?;
         runtime::write_state(&runtime_dir, &runtime_state(width, height, None))?;
@@ -362,6 +373,9 @@ impl Desktop {
     }
 
     pub fn type_text(&mut self, text: &str) -> Result<(), String> {
+        if text.chars().count() > MAX_TYPE_CHARS {
+            return Err(format!("text must be at most {MAX_TYPE_CHARS} characters"));
+        }
         self.refuse_outside_base_in_x11(text.chars())?;
         self.input.type_text(text)
     }
@@ -607,5 +621,18 @@ mod tests {
             sway_config(640, 480, false),
             format!("{defaults}xwayland disable\n")
         );
+    }
+
+    #[test]
+    fn start_rejects_zero_and_oversized_dimensions_before_runtime_setup() {
+        for (width, height) in [
+            (0, 720),
+            (1280, 0),
+            (MAX_WIDTH + 1, 720),
+            (1280, MAX_HEIGHT + 1),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(Desktop::start(width, height, false).is_err());
+        }
     }
 }

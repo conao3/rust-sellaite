@@ -58,12 +58,19 @@ pub fn pending(dir: &Path) -> Option<Value> {
 }
 
 pub fn decide(dir: &Path, id: &str, decision: &Value) -> Result<(), String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid approval Id".into());
+    }
     let request = pending(dir)
         .filter(|request| request["Id"].as_str() == Some(id))
         .ok_or("approval request is no longer pending")?;
     match decision["Action"].as_str() {
         Some("approve" | "reject") => {}
-        Some("edit") if request["Tool"] == "type" && decision["Text"].is_string() => {}
+        Some("edit")
+            if request["Tool"] == "type"
+                && decision["Text"]
+                    .as_str()
+                    .is_some_and(|t| t.chars().count() <= crate::desktop::MAX_TYPE_CHARS) => {}
         Some("edit") if request["Tool"] == "click" => {
             let state = crate::runtime::read_state(dir).ok_or("desktop unavailable")?;
             if !decision["X"]
@@ -102,11 +109,8 @@ pub fn check(
     args: &Value,
     point: Option<(u32, u32)>,
 ) -> Result<Value, String> {
-    let intent = args
-        .get("intent")
-        .and_then(Value::as_str)
-        .unwrap_or("ordinary");
-    let domain = args["domain"].as_str().unwrap_or("");
+    let intent = crate::mcp::optional_str(args, "intent")?.unwrap_or("ordinary");
+    let domain = crate::mcp::optional_str(args, "domain")?.unwrap_or("");
     let target = accessibility(desktop, point)?;
     let (role, name) = target
         .as_ref()
@@ -323,5 +327,21 @@ mod tests {
         let written = fs::read(decision_dir.join("decision")).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&written).unwrap(), decision);
         assert_eq!(pending(dir.path()), Some(request));
+    }
+
+    #[test]
+    fn decide_rejects_non_digit_request_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["", "../evil", "12a3", "123/4"] {
+            fs::write(
+                dir.path().join(PENDING),
+                json!({"Id": bad, "Tool": "click"}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                decide(dir.path(), bad, &json!({"Action": "approve"})),
+                Err("invalid approval Id".into())
+            );
+        }
     }
 }

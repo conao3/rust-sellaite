@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -109,8 +110,26 @@ impl WindowEvents {
 }
 
 pub fn xwayland_display(compositor: u32) -> Option<String> {
+    xwayland_display_in(Path::new("/tmp"), compositor, unsafe { libc::getuid() })
+}
+
+fn xwayland_display_in(tmp_dir: &Path, compositor: u32, uid: u32) -> Option<String> {
     (0..=32).find_map(|display| {
-        let lock = fs::read_to_string(format!("/tmp/.X{display}-lock")).ok()?;
+        let socket = fs::symlink_metadata(tmp_dir.join(format!(".X11-unix/X{display}"))).ok()?;
+        if !socket.file_type().is_socket() || socket.uid() != uid {
+            return None;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(tmp_dir.join(format!(".X{display}-lock")))
+            .ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.uid() != uid || metadata.len() > 32 {
+            return None;
+        }
+        let mut lock = String::new();
+        file.take(32).read_to_string(&mut lock).ok()?;
         let owner: u32 = lock
             .trim_matches(|c: char| c.is_whitespace() || c == '\0')
             .parse()
@@ -405,5 +424,68 @@ pub fn signal(pids: &[u32], signal: libc::c_int) {
         unsafe {
             libc::kill(pid as libc::pid_t, signal);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+    use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn xwayland_display_skips_untrusted_locks_and_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let x11_dir = dir.path().join(".X11-unix");
+        fs::create_dir(&x11_dir).unwrap();
+        let uid = unsafe { libc::getuid() };
+        let compositor = 42424u32;
+        let valid_lock = format!("{compositor:10}\n");
+
+        // Display 0: FIFO lock file must not block open().
+        let fifo = CString::new(dir.path().join(".X0-lock").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let _sock0 = UnixListener::bind(x11_dir.join("X0")).unwrap();
+
+        // Display 1: symlink lock file must be rejected.
+        let target = dir.path().join("real-lock");
+        fs::write(&target, &valid_lock).unwrap();
+        symlink(&target, dir.path().join(".X1-lock")).unwrap();
+        let _sock1 = UnixListener::bind(x11_dir.join("X1")).unwrap();
+
+        // Display 2: oversized lock file with matching prefix must be rejected.
+        fs::write(
+            dir.path().join(".X2-lock"),
+            format!("{valid_lock}{}", " ".repeat(64)),
+        )
+        .unwrap();
+        let _sock2 = UnixListener::bind(x11_dir.join("X2")).unwrap();
+
+        // Display 3: valid lock file whose X11 path is a regular file instead of a socket.
+        fs::write(dir.path().join(".X3-lock"), &valid_lock).unwrap();
+        fs::write(x11_dir.join("X3"), "").unwrap();
+
+        // Display 4: valid lock file whose X11 path is a symlink to a socket.
+        fs::write(dir.path().join(".X4-lock"), &valid_lock).unwrap();
+        let real_sock = dir.path().join("real-X4");
+        let _sock4 = UnixListener::bind(&real_sock).unwrap();
+        symlink(&real_sock, x11_dir.join("X4")).unwrap();
+
+        assert_eq!(xwayland_display_in(dir.path(), compositor, uid), None);
+
+        // Display 5: valid regular lock file and socket owned by uid.
+        fs::write(dir.path().join(".X5-lock"), &valid_lock).unwrap();
+        let _sock5 = UnixListener::bind(x11_dir.join("X5")).unwrap();
+
+        assert_eq!(
+            xwayland_display_in(dir.path(), compositor, uid.wrapping_add(1)),
+            None
+        );
+        assert_eq!(
+            xwayland_display_in(dir.path(), compositor, uid).as_deref(),
+            Some(":5")
+        );
     }
 }

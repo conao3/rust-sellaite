@@ -199,9 +199,6 @@ impl Mutation {
         decision: ApprovalDecision,
     ) -> Result<bool> {
         let dir = desktop_dir(&id)?;
-        if request_id.is_empty() || !request_id.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(Error::new("invalid approval Id"));
-        }
         let action = match decision.action {
             ApprovalAction::Approve => "approve",
             ApprovalAction::Reject => "reject",

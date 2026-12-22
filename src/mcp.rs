@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use serde_json::{Value, json};
 
-use crate::desktop::Desktop;
+use crate::desktop::{Desktop, MAX_HEIGHT, MAX_TYPE_CHARS, MAX_WIDTH};
 use crate::input::Button;
 use crate::{approval, chord};
 
@@ -15,12 +15,33 @@ pub(crate) fn coord_from(value: &Value, key: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{key} must be a non-negative integer"))
 }
 
+pub(crate) fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a string")),
+    }
+}
+
+fn check_allowed_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
+    let object = args
+        .as_object()
+        .ok_or_else(|| "tool arguments must be an object".to_string())?;
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("unknown argument {key:?}"));
+    }
+    Ok(())
+}
+
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
 const DEFAULT_WINDOW_TIMEOUT_MS: u64 = 10_000;
 const MAX_WINDOW_TIMEOUT_MS: u64 = 60_000;
 const MAX_WAIT_MS: u64 = 30_000;
+const MAX_KEY_LEN: usize = 256;
 
 pub const NOTE_MARKER: &str = "[sellaite] Note from the user";
 
@@ -39,8 +60,8 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "width": {"type": "integer", "minimum": 1, "description": "Width in pixels (default 1280)"},
-                    "height": {"type": "integer", "minimum": 1, "description": "Height in pixels (default 720)"},
+                    "width": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH, "description": "Width in pixels (default 1280)"},
+                    "height": {"type": "integer", "minimum": 1, "maximum": MAX_HEIGHT, "description": "Height in pixels (default 720)"},
                     "xwayland": {"type": ["boolean", "null"], "default": true, "description": "Enable Xwayland for X11 applications (default true)"}
                 },
                 "additionalProperties": false
@@ -118,7 +139,7 @@ fn tools() -> Value {
             "description": "Type text into the window that has the agent seat's keyboard focus. An X11 window receives printable ASCII, newline, tab, backspace and escape; other characters return an error.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"text": {"type": "string"},
+                "properties": {"text": {"type": "string", "maxLength": MAX_TYPE_CHARS},
                     "intent": {"type": "string", "enum": ["ordinary", "send", "submit", "purchase", "password", "navigate"], "description": "Declare sensitive actions, including clicking links that leave the allowed domains"},
                     "domain": {"type": "string", "description": "Destination hostname when intent is navigate"}},
                 "required": ["text"],
@@ -130,7 +151,7 @@ fn tools() -> Value {
             "description": "Press a key or a chord on the agent seat's keyboard, such as Return, ctrl+l or alt+Tab. Modifiers (shift, ctrl, alt, super) are held as modifier state while the key is pressed. The key is one character or Return, Tab, Escape, BackSpace, Delete, Insert, Home, End, Page_Up, Page_Down, Left, Right, Up, Down, space, plus, Menu, Print or F1 to F24.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"keys": {"type": "string", "description": "Modifiers and a key joined by +"}},
+                "properties": {"keys": {"type": "string", "maxLength": MAX_KEY_LEN, "description": "Modifiers and a key joined by +"}},
                 "required": ["keys"],
                 "additionalProperties": false
             }
@@ -169,14 +190,21 @@ fn bounded(args: &Value, key: &str, default: Option<u64>, max: u64) -> Result<u6
     Ok(value)
 }
 
-fn dimension(args: &Value, key: &str, default: u32) -> Result<u32, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(default),
+fn dimension(args: &Value, key: &str, default: u32, max: u32) -> Result<u32, String> {
+    let value = match args.get(key) {
+        None | Some(Value::Null) => default,
         Some(v) => v
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| format!("{key} must be a non-negative integer")),
+            .ok_or_else(|| format!("{key} must be a positive integer"))?,
+    };
+    if value == 0 {
+        return Err(format!("{key} must be at least 1"));
     }
+    if value > max {
+        return Err(format!("{key} must be at most {max}"));
+    }
+    Ok(value)
 }
 
 fn boolean(args: &Value, key: &str, default: bool) -> Result<bool, String> {
@@ -236,12 +264,13 @@ impl Server {
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "start_desktop" => {
+                check_allowed_keys(args, &["width", "height", "xwayland"])?;
+                let width = dimension(args, "width", DEFAULT_WIDTH, MAX_WIDTH)?;
+                let height = dimension(args, "height", DEFAULT_HEIGHT, MAX_HEIGHT)?;
+                let xwayland = boolean(args, "xwayland", true)?;
                 if self.desktop.is_some() {
                     return Err("a desktop is already running; call stop_desktop first".into());
                 }
-                let width = dimension(args, "width", DEFAULT_WIDTH)?;
-                let height = dimension(args, "height", DEFAULT_HEIGHT)?;
-                let xwayland = boolean(args, "xwayland", true)?;
                 let desktop = Desktop::start(width, height, xwayland)?;
                 let info = desktop.info();
                 self.desktop = Some(desktop);
@@ -259,6 +288,7 @@ impl Server {
                 Ok(result)
             }
             "get_desktop_status" => {
+                check_allowed_keys(args, &[])?;
                 let desktop = self.desktop()?;
                 let info = desktop.info();
                 let body = json!({
@@ -273,12 +303,14 @@ impl Server {
                 Ok(result)
             }
             "stop_desktop" => {
+                check_allowed_keys(args, &[])?;
                 self.desktop
                     .take()
                     .ok_or_else(|| "no desktop is running".to_string())?;
                 Ok(text_result("stopped".into()))
             }
             "launch" => {
+                check_allowed_keys(args, &["argv", "wait_for_window", "timeout_ms"])?;
                 let argv: Vec<String> = args
                     .get("argv")
                     .and_then(Value::as_array)
@@ -289,6 +321,9 @@ impl Server {
                             .collect()
                     })
                     .ok_or_else(|| "argv must be an array of strings".to_string())?;
+                if argv.is_empty() {
+                    return Err("argv must name a program".into());
+                }
                 let wait = boolean(args, "wait_for_window", false)?;
                 let timeout = bounded(
                     args,
@@ -317,11 +352,13 @@ impl Server {
                 Ok(result)
             }
             "wait" => {
+                check_allowed_keys(args, &["milliseconds"])?;
                 let ms = bounded(args, "milliseconds", None, MAX_WAIT_MS)?;
                 std::thread::sleep(Duration::from_millis(ms));
                 Ok(text_result(format!("waited {ms} ms")))
             }
             "wait_for_stable_screen" => {
+                check_allowed_keys(args, &["quiet_ms", "timeout_ms"])?;
                 let quiet = bounded(args, "quiet_ms", Some(500), MAX_WAIT_MS)?;
                 let timeout = bounded(args, "timeout_ms", Some(10_000), MAX_WAIT_MS)?;
                 if quiet < 100 || timeout <= quiet {
@@ -356,16 +393,20 @@ impl Server {
                 }
             }
             "screenshot" => {
+                check_allowed_keys(args, &[])?;
                 let png = self.desktop()?.screenshot()?;
                 let data = base64::engine::general_purpose::STANDARD.encode(png);
                 Ok(json!({"content": [{"type": "image", "data": data, "mimeType": "image/png"}]}))
             }
             "click" => {
+                check_allowed_keys(args, &["x", "y", "button", "intent", "domain"])?;
                 let (x, y) = (coord_from(args, "x")?, coord_from(args, "y")?);
-                let button = match args.get("button").and_then(Value::as_str) {
+                let button = match optional_str(args, "button")? {
                     None => Button::Left,
                     Some(name) => Button::parse(name)?,
                 };
+                let _ = optional_str(args, "intent")?;
+                let _ = optional_str(args, "domain")?;
                 let desktop = self.input_desktop()?;
                 let info = desktop.info();
                 if x >= info.width || y >= info.height {
@@ -381,10 +422,16 @@ impl Server {
                 Ok(text_result(format!("clicked at ({x}, {y})")))
             }
             "type" => {
+                check_allowed_keys(args, &["text", "intent", "domain"])?;
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "text must be a string".to_string())?;
+                if text.chars().count() > MAX_TYPE_CHARS {
+                    return Err(format!("text must be at most {MAX_TYPE_CHARS} characters"));
+                }
+                let _ = optional_str(args, "intent")?;
+                let _ = optional_str(args, "domain")?;
                 let desktop = self.input_desktop()?;
                 let decision = approval::check(desktop, name, args, None)?;
                 let text = decision["Text"]
@@ -398,10 +445,14 @@ impl Server {
                 )))
             }
             "key" => {
+                check_allowed_keys(args, &["keys"])?;
                 let keys = args
                     .get("keys")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "keys must be a string".to_string())?;
+                if keys.chars().count() > MAX_KEY_LEN {
+                    return Err(format!("keys must be at most {MAX_KEY_LEN} characters"));
+                }
                 let chord = chord::parse(keys)?;
                 self.input_desktop()?.key(&chord)?;
                 Ok(text_result(format!("pressed {keys}")))
@@ -411,6 +462,12 @@ impl Server {
     }
 
     pub fn handle(&mut self, message: &Value) -> Option<Value> {
+        if message["jsonrpc"] == "2.0"
+            && message.get("method").is_none()
+            && (message.get("result").is_some() || message.get("error").is_some())
+        {
+            return None;
+        }
         let Some(method) = message
             .get("method")
             .and_then(Value::as_str)
@@ -608,6 +665,10 @@ mod tests {
             "\n",
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             "\n",
+            r#"{"jsonrpc":"2.0","id":99,"result":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":100,"error":{"code":-32600,"message":"ignored"}}"#,
+            "\n",
             r#"{"jsonrpc":"2.0","id":5,"method":"demo"}"#,
             "\n",
             r#"{"jsonrpc":"2.0","id":"ping","method":"ping"}"#,
@@ -648,6 +709,126 @@ mod tests {
             server
                 .handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
                 .is_none()
+        );
+        assert!(
+            server
+                .handle(&json!({"jsonrpc": "2.0", "id": 1, "result": {}}))
+                .is_none()
+        );
+        assert!(
+            server
+                .handle(&json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "e"}}))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn every_tool_rejects_unknown_arguments() {
+        let mut server = Server::default();
+        for (tool, mut args) in [
+            ("start_desktop", json!({})),
+            ("get_desktop_status", json!({})),
+            ("stop_desktop", json!({})),
+            ("launch", json!({"argv": ["true"]})),
+            ("wait", json!({"milliseconds": 0})),
+            ("wait_for_stable_screen", json!({})),
+            ("screenshot", json!({})),
+            ("click", json!({"x": 0, "y": 0})),
+            ("type", json!({"text": "hi"})),
+            ("key", json!({"keys": "Return"})),
+        ] {
+            args["unexpected_key"] = json!("value");
+            let result = server.call_tool(tool, &args);
+            assert_eq!(result["isError"], true, "{tool}: {result}");
+            assert_eq!(
+                result["content"][0]["text"], "unknown argument \"unexpected_key\"",
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn input_tools_reject_non_string_optional_parameters() {
+        let mut server = Server::default();
+        for value in [json!(0), json!(true), json!(["send"]), json!({})] {
+            let click_btn = server.call_tool("click", &json!({"x": 0, "y": 0, "button": value}));
+            assert_eq!(click_btn["isError"], true);
+            assert_eq!(click_btn["content"][0]["text"], "button must be a string");
+
+            let click_intent = server.call_tool("click", &json!({"x": 0, "y": 0, "intent": value}));
+            assert_eq!(click_intent["isError"], true);
+            assert_eq!(
+                click_intent["content"][0]["text"],
+                "intent must be a string"
+            );
+
+            let click_domain = server.call_tool("click", &json!({"x": 0, "y": 0, "domain": value}));
+            assert_eq!(click_domain["isError"], true);
+            assert_eq!(
+                click_domain["content"][0]["text"],
+                "domain must be a string"
+            );
+
+            let type_intent = server.call_tool("type", &json!({"text": "hi", "intent": value}));
+            assert_eq!(type_intent["isError"], true);
+            assert_eq!(type_intent["content"][0]["text"], "intent must be a string");
+
+            let type_domain = server.call_tool("type", &json!({"text": "hi", "domain": value}));
+            assert_eq!(type_domain["isError"], true);
+            assert_eq!(type_domain["content"][0]["text"], "domain must be a string");
+        }
+        assert_eq!(optional_str(&json!({}), "intent"), Ok(None));
+        assert_eq!(optional_str(&json!({"intent": null}), "intent"), Ok(None));
+    }
+
+    #[test]
+    fn dimensions_and_input_lengths_are_bounded() {
+        let mut server = Server::default();
+        for args in [
+            json!({"width": 0}),
+            json!({"height": 0}),
+            json!({"width": MAX_WIDTH + 1}),
+            json!({"height": MAX_HEIGHT + 1}),
+            json!({"width": u64::from(u32::MAX) + 1}),
+            json!({"width": -1}),
+            json!({"height": "720"}),
+        ] {
+            let result = server.call_tool("start_desktop", &args);
+            assert_eq!(result["isError"], true, "{args}: {result}");
+        }
+        assert_eq!(
+            dimension(
+                &json!({"width": MAX_WIDTH}),
+                "width",
+                DEFAULT_WIDTH,
+                MAX_WIDTH
+            ),
+            Ok(MAX_WIDTH)
+        );
+        assert_eq!(
+            dimension(
+                &json!({"height": MAX_HEIGHT}),
+                "height",
+                DEFAULT_HEIGHT,
+                MAX_HEIGHT
+            ),
+            Ok(MAX_HEIGHT)
+        );
+
+        let too_long_text = "a".repeat(MAX_TYPE_CHARS + 1);
+        let result = server.call_tool("type", &json!({"text": too_long_text}));
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            format!("text must be at most {MAX_TYPE_CHARS} characters")
+        );
+
+        let too_long_key = "a".repeat(MAX_KEY_LEN + 1);
+        let result = server.call_tool("key", &json!({"keys": too_long_key}));
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            format!("keys must be at most {MAX_KEY_LEN} characters")
         );
     }
 }

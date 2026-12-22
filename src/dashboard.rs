@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -263,15 +263,19 @@ fn persistent_token(path: &Path) -> io::Result<String> {
 }
 
 fn read_token(path: &Path) -> io::Result<String> {
+    read_token_for_uid(path, unsafe { libc::getuid() })
+}
+
+fn read_token_for_uid(path: &Path, uid: u32) -> io::Result<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+    if !metadata.is_file() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "expected a regular file with no group or other permissions (chmod 600)",
+            "expected a regular file owned by the current user with no group or other permissions (chmod 600)",
         ));
     }
     // A 32-byte base64url token is 43 characters, with an optional newline.
@@ -698,5 +702,20 @@ mod tests {
         assert!(parse_origin("box.example.ts.net").is_err());
         assert!(parse_origin("https://box.example.ts.net/dashboard").is_err());
         assert!(parse_origin("https://").is_err());
+    }
+
+    #[test]
+    fn token_file_must_belong_to_the_current_uid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let token = persistent_token(&path).unwrap();
+        let uid = unsafe { libc::getuid() };
+        assert_eq!(read_token_for_uid(&path, uid).unwrap(), token);
+        assert_eq!(
+            read_token_for_uid(&path, uid.wrapping_add(1))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 }
