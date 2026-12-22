@@ -6,10 +6,15 @@
   --muted: #5b6470;
   --accent: #2557d6;
   --accent-text: #ffffff;
+  --approve: #1e7e34;
+  --approve-text: #ffffff;
   --danger: #c62828;
   --danger-text: #ffffff;
   --paused-bg: #fff4e5;
   --paused-text: #8a4b00;
+  --approval-bg: #fff8e1;
+  --approval-border: #e69c00;
+  --approval-text: #7a4100;
   --running-bg: #e8f5e9;
   --running-text: #1b5e20;
   --screen: #111418;
@@ -24,10 +29,15 @@
     --muted: #9aa3ad;
     --accent: #6d95ff;
     --accent-text: #0b1020;
+    --approve: #57c975;
+    --approve-text: #081c0d;
     --danger: #ff6b6b;
     --danger-text: #1a0505;
     --paused-bg: #3a2a10;
     --paused-text: #ffcf8a;
+    --approval-bg: #33260b;
+    --approval-border: #f0ad28;
+    --approval-text: #ffd67a;
     --running-bg: #133018;
     --running-text: #9be3a4;
     --screen: #000000;
@@ -53,7 +63,7 @@ header h1 { margin: 0; font-size: 18px; }
 header p { margin: 0; color: var(--muted); }
 .layout {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: 260px minmax(0, 1fr);
   gap: 16px;
   padding: 16px;
 }
@@ -65,6 +75,7 @@ nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 nav a {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--border);
@@ -81,9 +92,15 @@ nav .size { color: var(--muted); font-variant-numeric: tabular-nums; }
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .badge.running { background: var(--running-bg); color: var(--running-text); }
 .badge.paused { background: var(--paused-bg); color: var(--paused-text); }
+.badge.approval {
+  background: var(--approval-bg);
+  color: var(--approval-text);
+  border: 1px solid var(--approval-border);
+}
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -99,9 +116,56 @@ button {
   border: 1px solid transparent;
   cursor: pointer;
 }
-button.stop { background: var(--danger); color: var(--danger-text); }
-button.resume { background: var(--accent); color: var(--accent-text); }
+button.secondary {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+button.approve { background: var(--approve); color: var(--approve-text); font-weight: 600; }
+button.stop, button.reject { background: var(--danger); color: var(--danger-text); }
+button.resume, button.send { background: var(--accent); color: var(--accent-text); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
+.approval-panel {
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 2px solid var(--approval-border);
+  border-radius: 8px;
+  background: var(--approval-bg);
+}
+.approval-title {
+  margin: 0 0 10px;
+  font-weight: 600;
+  color: var(--approval-text);
+}
+.approval-actions, .approval-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.approval-edit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--approval-border);
+}
+.approval-edit label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.approval-edit input {
+  font: inherit;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
 .screen {
   position: relative;
   width: 100%;
@@ -134,7 +198,6 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .compose textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .compose .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .compose .row .hint { flex: 1 1 240px; color: var(--muted); }
-button.send { background: var(--accent); color: var(--accent-text); }
 .error { color: var(--danger); }
 .empty {
   padding: 24px;

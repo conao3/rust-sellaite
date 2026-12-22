@@ -11,7 +11,7 @@
 <body>
 <header>
   <h1>sellaite</h1>
-  <p>Watch each agent's desktop, send its agent a note, and pause the agent when needed.</p>
+  <p>Watch each agent's desktop, send notes, take over input, and approve sensitive actions.</p>
 </header>
 <div class="layout">
   <nav aria-label="Desktops">
@@ -25,7 +25,7 @@
       <div class="toolbar">
         <div class="status" id="status" role="status"></div>
         <button class="stop" id="stop" type="button">Stop the agent</button>
-        <button id="takeover" type="button">Take over</button>
+        <button class="secondary" id="takeover" type="button">Take over</button>
         <button class="resume" id="resume" type="button">Resume</button>
       </div>
       <form class="compose" id="compose">
@@ -37,19 +37,24 @@
         </div>
         <p class="note error" id="note-error" hidden></p>
       </form>
-      <section id="approval" hidden aria-label="Pending approval">
-        <p id="approval-label"></p>
-        <button id="approve" type="button">Approve</button>
-        <button id="edit-approval" type="button">Edit</button>
-        <button id="reject" type="button">Reject</button>
-        <form id="approval-edit" hidden>
+      <section class="approval-panel" id="approval" hidden aria-label="Pending approval">
+        <p class="approval-title" id="approval-label"></p>
+        <div class="approval-actions">
+          <button class="approve" id="approve" type="button">Approve</button>
+          <button class="secondary" id="edit-approval" type="button">Edit</button>
+          <button class="reject" id="reject" type="button">Reject</button>
+        </div>
+        <form class="approval-edit" id="approval-edit" hidden>
           <label id="approval-x-label">X <input id="approval-x" type="number" required min="0"></label>
           <label id="approval-y-label">Y <input id="approval-y" type="number" required min="0"></label>
           <label id="approval-text-label">Replacement text <input id="approval-text" autocomplete="off"></label>
-          <button type="submit">Approve edit</button>
+          <div class="approval-edit-actions">
+            <button class="approve" type="submit">Approve edit</button>
+            <button class="secondary" id="cancel-approval-edit" type="button">Cancel</button>
+          </div>
         </form>
       </section>
-      <div class="screen"><div id="screen"></div><span id="approval-box" hidden></span></div>
+      <div class="screen" id="screen-frame"><div id="screen"></div><span id="approval-box" hidden></span></div>
       <p class="note" id="connection">Not connected.</p>
       <p class="note error" id="action-error" hidden></p>
     </section>

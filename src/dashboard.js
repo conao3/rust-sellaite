@@ -1,12 +1,21 @@
 import RFB from "/novnc/core/rfb.js";
 
 const $ = (id) => document.getElementById(id);
+const MIN_RECONNECT_MS = 1000;
+const MAX_RECONNECT_MS = 10000;
+
 let desktops = [];
 let loaded = false;
 let rfb = null;
+let targetId = null;
 let connectedId = null;
+let reconnectTimer = null;
+let reconnectDelayMs = MIN_RECONNECT_MS;
 let busy = false;
 let sending = false;
+let refreshing = false;
+let refreshQueued = false;
+let stateGeneration = 0;
 let connection = null;
 let ready = false;
 let shownDraft = null;
@@ -25,10 +34,17 @@ function select(id) {
   render();
 }
 
-function connect(id) {
-  if (connectedId === id) return;
-  disconnect();
+function clearReconnect() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function openVnc(id) {
+  clearReconnect();
   connectedId = id;
+  stateGeneration += 1;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   $("connection").textContent = "Connecting…";
   connection = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
@@ -41,26 +57,71 @@ function connect(id) {
   rfb.addEventListener("connect", () => {
     if (rfb !== client) return;
     ready = true;
+    reconnectDelayMs = MIN_RECONNECT_MS;
     $("connection").textContent = "Connected.";
     refresh();
   });
   rfb.addEventListener("disconnect", (e) => {
     if (rfb !== client) return;
-    disconnect();
-    $("connection").textContent = e.detail.clean ? "Disconnected." : "The connection to the desktop was lost.";
+    ready = false;
+    connection = null;
+    rfb = null;
+    connectedId = null;
+    stateGeneration += 1;
+    const prefix = e.detail.clean ? "Disconnected." : "The connection to the desktop was lost.";
+    if (targetId === id) {
+      const delay = reconnectDelayMs;
+      reconnectDelayMs = Math.min(MAX_RECONNECT_MS, reconnectDelayMs * 2);
+      const seconds = Math.round(delay / 100) / 10;
+      $("connection").textContent = `${prefix} Reconnecting in ${seconds}s…`;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (targetId === id) openVnc(id);
+      }, delay);
+    } else {
+      $("connection").textContent = prefix;
+    }
     render();
   });
 }
 
+function connect(id) {
+  if (targetId !== id) {
+    disconnect();
+    targetId = id;
+    reconnectDelayMs = MIN_RECONNECT_MS;
+    openVnc(id);
+    return;
+  }
+  if (connectedId === id || reconnectTimer !== null) return;
+  openVnc(id);
+}
+
 function disconnect() {
+  clearReconnect();
+  targetId = null;
   ready = false;
   connection = null;
+  connectedId = null;
+  stateGeneration += 1;
   if (rfb) {
     const old = rfb;
     rfb = null;
     old.disconnect();
   }
-  connectedId = null;
+}
+
+function badgeClass(desktop) {
+  if (desktop.Paused) return "paused";
+  if (desktop.PendingApproval) return "approval";
+  return "running";
+}
+
+function badgeLabel(desktop) {
+  if (desktop.ResumePending) return "Waiting to resume";
+  if (desktop.Paused) return "Paused";
+  if (desktop.PendingApproval) return "Waiting for approval";
+  return "Running";
 }
 
 function renderList(current) {
@@ -75,10 +136,10 @@ function renderList(current) {
     name.textContent = d.Id;
     const size = document.createElement("span");
     size.className = "size";
-    size.textContent = `${d.Width}×${d.Height}`;
+    size.textContent = d.Width > 0 && d.Height > 0 ? `${d.Width}×${d.Height}` : "";
     const badge = document.createElement("span");
-    badge.className = `badge ${d.Paused ? "paused" : "running"}`;
-    badge.textContent = d.ResumePending ? "Waiting to resume" : d.Paused ? "Paused" : "Running";
+    badge.className = `badge ${badgeClass(d)}`;
+    badge.textContent = badgeLabel(d);
     a.append(name, size, badge);
     li.append(a);
     return li;
@@ -95,12 +156,13 @@ function render() {
   $("gone").textContent = `Desktop ${current} is not running.`;
   if (!desktop) { disconnect(); return; }
   $("title").textContent = `Desktop ${desktop.Id}`;
+  $("screen-frame").style.aspectRatio =
+    desktop.Width > 0 && desktop.Height > 0 ? `${desktop.Width} / ${desktop.Height}` : "";
   const status = $("status");
   status.replaceChildren();
   const badge = document.createElement("span");
-  badge.className = `badge ${desktop.Paused ? "paused" : "running"}`;
-  badge.textContent = desktop.ResumePending ? "Waiting to resume"
-    : desktop.Paused ? "Paused" : desktop.PendingApproval ? "Waiting for approval" : "Running";
+  badge.className = `badge ${badgeClass(desktop)}`;
+  badge.textContent = badgeLabel(desktop);
   status.append(badge, document.createTextNode(desktop.Paused
     ? ` The agent's click, type and key return an error: ${desktop.PausedReason}.`
     : desktop.PendingApproval ? " The agent is waiting for a decision." : " The agent can click, type and press keys."));
@@ -108,7 +170,9 @@ function render() {
   $("stop").title = desktop.ResumePending ? "Cancel the pending resume."
     : desktop.Paused ? "The agent is already paused." : "Pause the agent: its input tools return an error until you resume it.";
   $("resume").disabled = busy || !desktop.Paused || desktop.ResumePending || desktop.TakingOver;
-  $("resume").title = desktop.Paused ? "Let the agent use its input tools again." : "The agent is not paused.";
+  $("resume").title = desktop.TakingOver ? "Use Give back to end takeover and resume."
+    : desktop.ResumePending ? "Resume is already queued."
+    : desktop.Paused ? "Let the agent use its input tools again." : "The agent is not paused.";
   renderCompose(desktop);
   connect(desktop.Id);
   renderApproval(desktop);
@@ -139,13 +203,16 @@ function renderApproval(desktop) {
   $("approval").hidden = !request;
   const box = $("approval-box");
   const canvas = $("screen").querySelector("canvas");
-  box.hidden = !(request && canvas);
+  const hasGeometry = Boolean(request?.Bounds && canvas && desktop.Width > 0 && desktop.Height > 0);
+  box.hidden = !hasGeometry;
   if (!request) return;
-  const target = [request.Target.Application, request.Target.Window, request.Target.Role,
-    request.Target.Name, request.Domain].filter(Boolean);
+  const target = [request.Target?.Application, request.Target?.Window, request.Target?.Role,
+    request.Target?.Name, request.Domain].filter(Boolean);
   $("approval-label").textContent = [`${request.Tool}: ${request.Reason}`, ...target].join(", ");
-  for (const button of ["approve", "edit-approval", "reject"]) $(button).disabled = busy;
-  if (canvas) {
+  for (const button of ["approve", "edit-approval", "reject", "cancel-approval-edit"]) {
+    $(button).disabled = busy;
+  }
+  if (hasGeometry) {
     const screen = $("screen").getBoundingClientRect();
     const frame = canvas.getBoundingClientRect();
     const {X, Y, Width, Height} = request.Bounds;
@@ -182,6 +249,7 @@ async function decideApproval(decision) {
   const desktop = currentDesktop();
   if (!desktop?.PendingApproval || busy) return;
   const id = desktop.PendingApproval.Id;
+  stateGeneration += 1;
   busy = true;
   render();
   $("action-error").hidden = true;
@@ -198,6 +266,7 @@ async function decideApproval(decision) {
     $("action-error").textContent = error.message;
     $("action-error").hidden = false;
   } finally {
+    stateGeneration += 1;
     busy = false;
     await refresh();
   }
@@ -206,7 +275,8 @@ async function decideApproval(decision) {
 $("approve").addEventListener("click", () => decideApproval({Action: "approve"}));
 $("reject").addEventListener("click", () => decideApproval({Action: "reject"}));
 $("edit-approval").addEventListener("click", () => {
-  const request = currentDesktop()?.PendingApproval;
+  const desktop = currentDesktop();
+  const request = desktop?.PendingApproval;
   if (!request) return;
   const click = request.Tool === "click";
   $("approval-x-label").hidden = !click;
@@ -214,10 +284,21 @@ $("edit-approval").addEventListener("click", () => {
   $("approval-text-label").hidden = click;
   $("approval-x").disabled = !click;
   $("approval-y").disabled = !click;
+  if (click && desktop.Width > 0 && desktop.Height > 0) {
+    $("approval-x").max = String(desktop.Width - 1);
+    $("approval-y").max = String(desktop.Height - 1);
+  } else {
+    $("approval-x").removeAttribute("max");
+    $("approval-y").removeAttribute("max");
+  }
   $("approval-x").value = request.X ?? "";
   $("approval-y").value = request.Y ?? "";
   $("approval-text").type = request.Reason.includes("password") ? "password" : "text";
   $("approval-edit").hidden = false;
+  (click ? $("approval-x") : $("approval-text")).focus();
+});
+$("cancel-approval-edit").addEventListener("click", () => {
+  $("approval-edit").hidden = true;
 });
 $("approval-edit").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -247,6 +328,7 @@ async function sendNote() {
   const id = selectedId();
   const text = $("note-text");
   if (sending || text.value.trim() === "") return;
+  stateGeneration += 1;
   sending = true;
   render();
   $("note-error").hidden = true;
@@ -256,6 +338,7 @@ async function sendNote() {
         createNote(id: $id, text: $text) { ${desktopFields} }
       }
     `, {id, text: text.value});
+    stateGeneration += 1;
     desktops = desktops.map((d) => (d.Id === id ? body : d));
     if (shownDraft === id) text.value = "";
     drafts.delete(id);
@@ -263,27 +346,47 @@ async function sendNote() {
     $("note-error").textContent = `Could not send the note: ${e.message}`;
     $("note-error").hidden = false;
   } finally {
+    stateGeneration += 1;
     sending = false;
     render();
   }
 }
 
 async function refresh() {
+  if (busy || sending) return;
+  if (refreshing) {
+    refreshQueued = true;
+    return;
+  }
+  refreshing = true;
+  const gen = ++stateGeneration;
+  const viewer = connection;
   try {
-    const viewer = connection;
     const result = await graphql(`{ desktops { ${desktopFields} } }`);
-    if (viewer !== connection || busy) return;
+    if (gen !== stateGeneration || viewer !== connection || busy || sending) return;
     desktops = result.desktops;
     loaded = true;
+    if (ready) $("connection").textContent = "Connected.";
     render();
   } catch (e) {
-    $("connection").textContent = `Cannot reach the dashboard server: ${e.message}`;
+    if (!busy && !sending) {
+      $("connection").textContent = `Cannot reach the dashboard server: ${e.message}`;
+    }
+  } finally {
+    refreshing = false;
+    if (refreshQueued && !busy && !sending) {
+      refreshQueued = false;
+      refresh();
+    } else {
+      refreshQueued = false;
+    }
   }
 }
 
 async function act(action) {
   const id = selectedId();
   const viewer = connection;
+  stateGeneration += 1;
   busy = true;
   render();
   $("action-error").hidden = true;
@@ -296,11 +399,13 @@ async function act(action) {
       mutation($id: String!) { desktop: ${field}(id: $id) { ${desktopFields} } }
     `, {id});
     if (viewer !== connection) return;
+    stateGeneration += 1;
     desktops = desktops.map((d) => (d.Id === id ? body : d));
   } catch (e) {
     $("action-error").textContent = `Could not ${action.replace("-", " ")}: ${e.message}`;
     $("action-error").hidden = false;
   } finally {
+    stateGeneration += 1;
     busy = false;
     render();
     refresh();
@@ -319,5 +424,6 @@ $("takeover").addEventListener("click", () => {
 $("stop").addEventListener("click", () => act("pause"));
 $("resume").addEventListener("click", () => act("resume"));
 window.addEventListener("popstate", render);
+window.addEventListener("resize", render);
 refresh();
 setInterval(refresh, 1000);
