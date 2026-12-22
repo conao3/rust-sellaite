@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 use async_graphql_axum::GraphQLResponse;
@@ -56,7 +58,7 @@ impl Control {
         if self.owners.contains_key(id) {
             return Err("another connection already controls this desktop".into());
         }
-        runtime::take_over(dir)?;
+        runtime::take_over_by(dir, std::process::id(), connection)?;
         self.owners.insert(id.to_owned(), connection.to_owned());
         Ok(())
     }
@@ -65,12 +67,29 @@ impl Control {
         if !self.owns(id, connection) {
             return Err("this connection does not control the desktop".into());
         }
+        runtime::give_back(dir)?;
         self.owners.remove(id);
         if let Some((_, close, retired)) = self.connections.get_mut(connection) {
             *retired = true;
             close.notify_one();
         }
-        runtime::give_back(dir)
+        Ok(())
+    }
+
+    pub(crate) fn release_all(&mut self) {
+        let owned: Vec<String> = self.owners.keys().cloned().collect();
+        for id in owned {
+            if let Some(dir) = runtime::live_dir(&id)
+                && let Err(error) = runtime::give_back(&dir)
+            {
+                eprintln!("sellaite: {error}");
+            }
+            self.owners.remove(&id);
+        }
+        for (_, close, retired) in self.connections.values_mut() {
+            *retired = true;
+            close.notify_one();
+        }
     }
 }
 
@@ -134,6 +153,76 @@ fn matches_token(token: &str, value: &str) -> bool {
     bool::from(token.as_bytes().ct_eq(value.as_bytes()))
 }
 
+static SHUTDOWN_PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn handle_shutdown_signal(_: libc::c_int) {
+    let fd = SHUTDOWN_PIPE_WRITE.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let byte = [1_u8];
+        unsafe {
+            let _ = libc::write(fd, byte.as_ptr().cast(), 1);
+        }
+    }
+}
+
+struct ShutdownSignal {
+    read_fd: tokio::io::unix::AsyncFd<OwnedFd>,
+    _write_fd: OwnedFd,
+}
+
+impl ShutdownSignal {
+    fn install() -> io::Result<Self> {
+        let mut fds = [0_i32; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read_owned = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+        let write_owned = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        SHUTDOWN_PIPE_WRITE.store(write_owned.as_raw_fd(), Ordering::SeqCst);
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handle_shutdown_signal as *const () as libc::sighandler_t;
+            libc::sigemptyset(&mut action.sa_mask);
+            action.sa_flags = libc::SA_RESTART;
+            for sig in [libc::SIGTERM, libc::SIGINT] {
+                if libc::sigaction(sig, &action, std::ptr::null_mut()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(Self {
+            read_fd: unsafe { tokio::io::unix::AsyncFd::register(read_owned) }?,
+            _write_fd: write_owned,
+        })
+    }
+
+    async fn wait(&self) {
+        let mut buf = [0_u8; 16];
+        loop {
+            let Ok(mut guard) = self.read_fd.readable().await else {
+                return;
+            };
+            let n =
+                unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n >= 0 {
+                return;
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock {
+                guard.clear_ready();
+            } else if err.kind() != io::ErrorKind::Interrupted {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for ShutdownSignal {
+    fn drop(&mut self) {
+        SHUTDOWN_PIPE_WRITE.store(-1, Ordering::SeqCst);
+    }
+}
+
 #[tokio::main]
 pub async fn serve(
     address: SocketAddr,
@@ -155,6 +244,9 @@ pub async fn serve(
             novnc_dir.display()
         ));
     }
+    runtime::clear_orphaned_takeovers();
+    let shutdown =
+        ShutdownSignal::install().map_err(|e| format!("cannot install signal handlers: {e}"))?;
     let listener = TcpListener::bind(address)
         .await
         .map_err(|e| format!("cannot listen on {address}: {e}"))?;
@@ -215,6 +307,7 @@ pub async fn serve(
         token,
         cookie_name: format!("sellaite-{port}"),
     });
+    let shutdown_control = config.control.clone();
     let app = Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
@@ -228,7 +321,18 @@ pub async fn serve(
             authorize_request,
         ))
         .with_state(config);
-    axum::serve(listener, app).await.map_err(|e| e.to_string())
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown({
+            let control = shutdown_control.clone();
+            async move {
+                shutdown.wait().await;
+                control.lock().await.release_all();
+            }
+        })
+        .await
+        .map_err(|e| e.to_string());
+    shutdown_control.lock().await.release_all();
+    result
 }
 
 fn generate_token() -> io::Result<String> {

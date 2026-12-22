@@ -28,6 +28,10 @@ const AGENT_SEAT_ACTIVE_FILE: &str = "agent-seat-active";
 
 pub const TAKEOVER_REASON: &str = "the user took over the desktop";
 
+pub const ORPHANED_TAKEOVER_REASON: &str = "the dashboard restarted during takeover";
+
+const TAKEOVER_FILE: &str = "takeover";
+
 const NOTES_DIR: &str = "notes";
 
 pub const MAX_NOTE_CHARS: usize = 2000;
@@ -111,9 +115,20 @@ pub fn reap_desktop() -> Result<(), String> {
 #[serde(rename_all = "PascalCase")]
 pub struct State {
     pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<u64>,
     pub width: u32,
     pub height: u32,
     pub wayland_display: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+struct TakeoverOwner {
+    pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_time: Option<u64>,
+    connection: String,
 }
 
 pub fn temp_root() -> PathBuf {
@@ -146,9 +161,19 @@ pub fn is_id(id: &str) -> bool {
 }
 
 pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, contents).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".tmp.")
+        .tempfile_in(parent)
+        .map_err(|e| format!("cannot create temporary file in {}: {e}", parent.display()))?;
+    tmp.write_all(contents)
+        .map_err(|e| format!("cannot write {}: {e}", tmp.path().display()))?;
+    tmp.persist(path)
+        .map(|_| ())
+        .map_err(|e| format!("cannot write {}: {}", path.display(), e.error))
 }
 
 pub fn write_state(dir: &Path, state: &State) -> Result<(), String> {
@@ -202,22 +227,86 @@ fn clear_pause(dir: &Path) -> Result<(), String> {
 }
 
 pub fn taking_over(dir: &Path) -> bool {
-    dir.join("takeover").exists()
+    dir.join(TAKEOVER_FILE).exists()
 }
 
-pub fn take_over(dir: &Path) -> Result<(), String> {
+fn takeover_owner_alive(path: &Path) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<TakeoverOwner>(&bytes).ok())
+        .is_some_and(|owner| process_alive(owner.pid, owner.start_time))
+}
+
+fn clear_orphaned_takeover_locked(dir: &Path) -> Result<bool, String> {
+    let path = dir.join(TAKEOVER_FILE);
+    if !path.exists() || takeover_owner_alive(&path) {
+        return Ok(false);
+    }
+    write_pause(dir, ORPHANED_TAKEOVER_REASON)?;
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("cannot clear orphaned takeover: {e}"));
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+pub fn clear_orphaned_takeover(dir: &Path) -> Result<bool, String> {
+    if !dir.join(TAKEOVER_FILE).exists() {
+        return Ok(false);
+    }
     let _lock = lock_pause(dir)?;
-    fs::write(dir.join("takeover"), b"").map_err(|e| format!("cannot take over: {e}"))?;
-    if dir.join(AGENT_SEAT_ACTIVE_FILE).exists() {
+    clear_orphaned_takeover_locked(dir)
+}
+
+pub fn clear_orphaned_takeovers() {
+    for dir in owned_dirs() {
+        if is_live(&dir)
+            && let Err(error) = clear_orphaned_takeover(&dir)
+        {
+            eprintln!("sellaite: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn take_over(dir: &Path) -> Result<(), String> {
+    take_over_by(dir, std::process::id(), "local")
+}
+
+pub fn take_over_by(dir: &Path, pid: u32, connection: &str) -> Result<(), String> {
+    let _lock = lock_pause(dir)?;
+    let _ = clear_orphaned_takeover_locked(dir)?;
+    let takeover_path = dir.join(TAKEOVER_FILE);
+    if takeover_path.exists() {
+        return Err("another connection already controls this desktop".into());
+    }
+    let owner = TakeoverOwner {
+        pid,
+        start_time: launch::proc_stat(pid).map(|stat| stat.start_time),
+        connection: connection.to_owned(),
+    };
+    let json = serde_json::to_vec(&owner).map_err(|e| e.to_string())?;
+    write_atomically(&takeover_path, &json).map_err(|e| format!("cannot take over: {e}"))?;
+    let seat_path = dir.join(AGENT_SEAT_ACTIVE_FILE);
+    if seat_path.exists() {
+        let _ = fs::write(&seat_path, b"1");
         mark_user_active(dir, TAKEOVER_REASON)?;
     }
     Ok(())
 }
 
 pub fn set_agent_seat_active(dir: &Path, active: bool) -> Result<(), String> {
+    let _lock = lock_pause(dir)?;
     let path = dir.join(AGENT_SEAT_ACTIVE_FILE);
     let result = if active {
-        fs::write(&path, b"")
+        let used_by_user = taking_over(dir);
+        let write_res = fs::write(&path, if used_by_user { b"1".as_slice() } else { b"" });
+        if write_res.is_ok() && used_by_user {
+            mark_user_active(dir, TAKEOVER_REASON)?;
+        }
+        write_res
     } else {
         fs::remove_file(&path)
     };
@@ -229,14 +318,23 @@ pub fn set_agent_seat_active(dir: &Path, active: bool) -> Result<(), String> {
     }
 }
 
+pub fn agent_seat_used_by_user(dir: &Path) -> bool {
+    fs::read(dir.join(AGENT_SEAT_ACTIVE_FILE)).is_ok_and(|bytes| bytes == b"1")
+}
+
 pub fn give_back(dir: &Path) -> Result<(), String> {
     let _lock = lock_pause(dir)?;
+    let takeover_path = dir.join(TAKEOVER_FILE);
+    if !takeover_path.exists() {
+        return Err("cannot give back: desktop is not taken over".into());
+    }
+    write_pause(dir, RESUME_PENDING_REASON)?;
+    fs::remove_file(&takeover_path).map_err(|e| format!("cannot give back: {e}"))?;
     add_note(
         dir,
         "The user changed the screen. Take a screenshot before acting.",
     )?;
-    request_resume(dir)?;
-    fs::remove_file(dir.join("takeover")).map_err(|e| format!("cannot give back: {e}"))
+    request_resume(dir)
 }
 
 pub fn paused(dir: &Path) -> Option<String> {
@@ -334,9 +432,27 @@ pub fn take_notes(dir: &Path) -> Vec<String> {
         .into_iter()
         .filter_map(|name| {
             let path = notes.join(&name);
-            let text = fs::read_to_string(&path).ok()?;
-            fs::remove_file(&path).ok()?;
-            Some(text)
+            match fs::read_to_string(&path) {
+                Ok(text) => {
+                    fs::remove_file(&path).ok()?;
+                    Some(text)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    let bad = notes.join(format!(".bad-{name}"));
+                    eprintln!(
+                        "sellaite: quarantining unreadable note {}: {error}",
+                        path.display()
+                    );
+                    if let Err(rename_err) = fs::rename(&path, &bad) {
+                        eprintln!(
+                            "sellaite: cannot quarantine {}: {rename_err}",
+                            path.display()
+                        );
+                    }
+                    None
+                }
+            }
         })
         .collect()
 }
@@ -348,13 +464,23 @@ pub fn live_dir(id: &str) -> Option<PathBuf> {
         .map(|(_, dir, _)| dir)
 }
 
-fn process_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
+fn process_alive(pid: u32, start_time: Option<u64>) -> bool {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
-    pid > 0
-        && (unsafe { libc::kill(pid, 0) } == 0
-            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+    if raw_pid <= 0 || unsafe { libc::kill(raw_pid, 0) } != 0 {
+        return false;
+    }
+    let uid = unsafe { libc::getuid() };
+    if !fs::symlink_metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == uid) {
+        return false;
+    }
+    let Some(stat) = launch::proc_stat(pid) else {
+        return false;
+    };
+    stat.state != 'Z'
+        && stat.state != 'X'
+        && start_time.is_none_or(|expected| stat.start_time == expected)
 }
 
 fn wayland_socket_alive(dir: &Path) -> bool {
@@ -388,7 +514,7 @@ fn owned_dirs() -> Vec<PathBuf> {
 
 pub fn is_live(dir: &Path) -> bool {
     match read_state(dir) {
-        Some(state) => process_alive(state.pid),
+        Some(state) => process_alive(state.pid, state.start_time),
         None => {
             let young = fs::symlink_metadata(dir)
                 .and_then(|m| m.modified())
@@ -460,7 +586,8 @@ pub fn live_desktops() -> Vec<(String, PathBuf, State)> {
         .into_iter()
         .filter_map(|dir| {
             let state = read_state(&dir)?;
-            (state.wayland_display.is_some() && process_alive(state.pid)).then_some(())?;
+            (state.wayland_display.is_some() && process_alive(state.pid, state.start_time))
+                .then_some(())?;
             Some((id_of(&dir)?.to_string(), dir, state))
         })
         .collect();
@@ -512,5 +639,93 @@ mod tests {
         assert!(add_note(&dir, &"x".repeat(MAX_NOTE_CHARS + 1)).is_err());
         assert!(add_note(&dir, &"\u{3042}".repeat(MAX_NOTE_CHARS)).is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stale_detection_rejects_foreign_uid_and_mismatched_start_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        write_state(
+            dir,
+            &State {
+                pid: 1,
+                start_time: None,
+                width: 640,
+                height: 480,
+                wayland_display: Some("wayland-0".into()),
+            },
+        )
+        .unwrap();
+        assert!(!is_live(dir));
+
+        let pid = std::process::id();
+        let actual_start = launch::proc_stat(pid).unwrap().start_time;
+        write_state(
+            dir,
+            &State {
+                pid,
+                start_time: Some(actual_start),
+                width: 640,
+                height: 480,
+                wayland_display: Some("wayland-0".into()),
+            },
+        )
+        .unwrap();
+        assert!(is_live(dir));
+
+        write_state(
+            dir,
+            &State {
+                pid,
+                start_time: Some(actual_start.wrapping_add(1)),
+                width: 640,
+                height: 480,
+                wayland_display: Some("wayland-0".into()),
+            },
+        )
+        .unwrap();
+        assert!(!is_live(dir));
+    }
+
+    #[test]
+    fn orphaned_takeover_downgrades_to_paused_and_live_owner_blocks_second_takeover() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        user_idled(dir).unwrap();
+
+        let pid = std::process::id();
+        let actual_start = launch::proc_stat(pid).unwrap().start_time;
+        let dead_owner = serde_json::to_vec(&TakeoverOwner {
+            pid,
+            start_time: Some(actual_start.wrapping_add(1)),
+            connection: "dead".into(),
+        })
+        .unwrap();
+        fs::write(dir.join(TAKEOVER_FILE), dead_owner).unwrap();
+        assert!(taking_over(dir));
+        assert!(clear_orphaned_takeover(dir).unwrap());
+        assert!(!taking_over(dir));
+        assert_eq!(paused(dir).as_deref(), Some(ORPHANED_TAKEOVER_REASON));
+        resume(dir).unwrap();
+        assert_eq!(paused(dir), None);
+
+        take_over_by(dir, pid, "conn-a").unwrap();
+        assert!(!clear_orphaned_takeover(dir).unwrap());
+        assert!(take_over_by(dir, pid, "conn-b").is_err());
+        give_back(dir).unwrap();
+        assert!(!taking_over(dir));
+        assert!(give_back(dir).is_err());
+    }
+
+    #[test]
+    fn corrupted_notes_are_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        add_note(dir, "valid note").unwrap();
+        fs::write(dir.join(NOTES_DIR).join("0000-corrupt"), [0xff, 0xfe]).unwrap();
+        assert_eq!(pending_notes(dir), 2);
+        assert_eq!(take_notes(dir), ["valid note"]);
+        assert_eq!(pending_notes(dir), 0);
+        assert!(dir.join(NOTES_DIR).join(".bad-0000-corrupt").exists());
     }
 }

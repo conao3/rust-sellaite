@@ -1236,3 +1236,108 @@ fn pausing_during_type_stops_remaining_characters() {
     drop(client);
     mcp.call("stop_desktop", json!({}));
 }
+
+#[test]
+fn takeover_excludes_other_dashboards_and_recovers_after_crash_or_sigterm() {
+    let fixture = tempfile::tempdir().unwrap();
+    let probe = fixture.path().join("timeout");
+    std::fs::write(&probe, "#!/bin/sh\nexit 127\n").unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!(
+        "{}:{}",
+        fixture.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut mcp = Mcp::spawn_with_env([("PATH", path.as_str()), ("SELLAITE_ATSPI_LIBRARY", "")]);
+    let info = mcp.call("start_desktop", json!({"width": 640, "height": 480}))["structuredContent"]
+        .clone();
+    let id = info["Id"].as_str().unwrap().to_string();
+    let runtime_dir = PathBuf::from(info["XdgRuntimeDir"].as_str().unwrap());
+    mcp.call(
+        "launch",
+        json!({"argv": ["foot", "--app-id", "empty-atspi", "sleep", "60"], "wait_for_window": true}),
+    );
+    // With SELLAITE_ATSPI_LIBRARY="", AT-SPI probing must be skipped completely.
+    mcp.call("click", json!({"x": 100, "y": 100}));
+
+    let dash_a = Dashboard::spawn();
+    let dash_b = Dashboard::spawn();
+    wait_for("user seat idle", || {
+        dash_a.desktop(&id).filter(|d| d["UserSeatIdle"] == true)
+    });
+
+    let conn_a = "1".repeat(32);
+    let conn_b = "2".repeat(32);
+    let _ws_a = dashboard_vnc(&dash_a, &id, &conn_a);
+    let _ws_b = dashboard_vnc(&dash_b, &id, &conn_b);
+
+    let taken = takeover(&dash_a, &id, "takeOverDesktop", &conn_a);
+    assert_eq!(
+        taken["data"]["takeOverDesktop"]["ownsTakeover"], true,
+        "{taken}"
+    );
+    let blocked = takeover(&dash_b, &id, "takeOverDesktop", &conn_b);
+    assert!(
+        blocked["errors"].is_array(),
+        "second dashboard took over: {blocked}"
+    );
+
+    // Simulate abrupt dashboard crash (SIGKILL) while owning takeover.
+    drop(dash_a);
+    drop(_ws_a);
+    assert!(
+        runtime_dir.join("takeover").exists(),
+        "takeover file should remain orphaned right after SIGKILL"
+    );
+
+    // Restarting a new dashboard clears the orphaned takeover into a safe paused state.
+    let mut dash_c = Dashboard::spawn();
+    let recovered = dash_c.desktop(&id).unwrap();
+    assert_eq!(recovered["TakingOver"], false, "{recovered}");
+    assert_eq!(recovered["Paused"], true, "{recovered}");
+    assert_eq!(
+        recovered["PausedReason"], "the dashboard restarted during takeover",
+        "{recovered}"
+    );
+    assert_eq!(
+        dash_c.control("resumeDesktop", &id, &dash_c.origin()).1["data"]["resumeDesktop"]["id"],
+        id
+    );
+    wait_for("desktop resumed after orphaned takeover recovery", || {
+        dash_c.desktop(&id).filter(|d| d["Paused"] == false)
+    });
+
+    // Graceful SIGTERM shutdown releases owned takeovers cleanly.
+    let conn_c = "3".repeat(32);
+    let _ws_c = dashboard_vnc(&dash_c, &id, &conn_c);
+    let taken_c = takeover(&dash_c, &id, "takeOverDesktop", &conn_c);
+    assert_eq!(
+        taken_c["data"]["takeOverDesktop"]["ownsTakeover"], true,
+        "{taken_c}"
+    );
+    unsafe {
+        libc::kill(dash_c.child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if dash_c.child.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "dashboard did not exit on SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_for("graceful shutdown released takeover", || {
+        (dash_b.desktop(&id).unwrap()["TakingOver"] == false).then_some(())
+    });
+    let shot = mcp.call("screenshot", json!({}));
+    assert!(
+        notes_in(&shot)
+            .iter()
+            .any(|note| note.contains("Take a screenshot")),
+        "{shot}"
+    );
+    mcp.call("stop_desktop", json!({}));
+}

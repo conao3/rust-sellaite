@@ -54,25 +54,41 @@ def showing(node):
     return state and all(contains(state, flag) for flag in (SHOWING, VISIBLE))
 
 
+MAX_NODES = 10_000
+MAX_DEPTH = 256
+
+
 def focused(window):
-    todo = list(children(window))
-    while todo:
-        node = todo.pop()
+    todo = [(item, 1) for item in children(window)]
+    seen = {window}
+    visited = 0
+    while todo and visited < MAX_NODES:
+        node, depth = todo.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        visited += 1
         state = states(node)
         if state and contains(state, FOCUSED) and showing(node):
             yield node
-        todo.extend(children(node))
+        if depth < MAX_DEPTH:
+            todo.extend((item, depth + 1) for item in children(node) if item not in seen)
 
 
 def hit_target(node, x, y):
     result = None
-    while comp := component(node):
+    seen = set()
+    while node not in seen and len(seen) < MAX_DEPTH and (comp := component(node)):
+        seen.add(node)
         nested = hit(comp, x, y, 0, None)  # ATSPI_COORD_TYPE_SCREEN
         if not nested or not showing(nested):
             break
-        result = nested
         if nested == node:
+            result = nested
             break
+        if nested in seen:
+            break
+        result = nested
         node = nested
     return result
 

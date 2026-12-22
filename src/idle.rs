@@ -55,6 +55,7 @@ struct State {
     user_seat: String,
     user_active: bool,
     agent_active: bool,
+    user_used_agent_seat: bool,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
@@ -118,10 +119,19 @@ impl State {
             ext_idle_notification_v1::Event::Resumed => true,
             _ => return,
         };
+        let taking_over = runtime::taking_over(&self.runtime_dir);
+        if self.agent_active && taking_over {
+            self.user_used_agent_seat = true;
+        }
         match seat {
             Seat::User => self.user_active = active,
             Seat::Agent => {
                 self.agent_active = active;
+                if !active {
+                    self.user_used_agent_seat = false;
+                } else if taking_over {
+                    self.user_used_agent_seat = true;
+                }
                 if let Err(e) = runtime::set_agent_seat_active(&self.runtime_dir, active) {
                     eprintln!("sellaite: {e}");
                 }
@@ -132,13 +142,15 @@ impl State {
                 let reason = format!("the user used their own seat ({})", self.user_seat);
                 runtime::user_resumed(&self.runtime_dir, &reason)
             }
-            (Seat::Agent, true) if runtime::taking_over(&self.runtime_dir) => {
+            (Seat::Agent, true) if taking_over => {
                 runtime::user_resumed(&self.runtime_dir, runtime::TAKEOVER_REASON)
             }
             (Seat::Agent, true) => return,
             (_, false)
                 if self.user_active
-                    || (self.agent_active && runtime::taking_over(&self.runtime_dir)) =>
+                    || self.user_used_agent_seat
+                    || runtime::agent_seat_used_by_user(&self.runtime_dir)
+                    || (self.agent_active && taking_over) =>
             {
                 return;
             }
@@ -167,6 +179,7 @@ pub fn watch(
         user_seat: user_seat.to_string(),
         user_active: false,
         agent_active: false,
+        user_used_agent_seat: false,
     };
     for global in globals.contents().clone_list() {
         if global.interface == "wl_seat" {
@@ -243,6 +256,7 @@ mod tests {
             user_seat: "user".into(),
             user_active: false,
             agent_active: false,
+            user_used_agent_seat: false,
         }
     }
 
@@ -312,5 +326,49 @@ mod tests {
             runtime::user_idle(dir.path()),
             "a Take over of an idle agent seat marked the user active"
         );
+    }
+
+    #[test]
+    fn giving_back_while_agent_seat_is_active_waits_for_agent_seat_to_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state(dir.path());
+        state.handle_idle_event(Seat::User, Event::Idled);
+
+        // Case 1: Agent seat becomes active during takeover, user seat also wakes and idles after Give back.
+        runtime::take_over(dir.path()).unwrap();
+        state.handle_idle_event(Seat::Agent, Event::Resumed);
+        state.handle_idle_event(Seat::User, Event::Resumed);
+        runtime::give_back(dir.path()).unwrap();
+        assert_eq!(
+            runtime::paused(dir.path()).as_deref(),
+            Some(runtime::RESUME_PENDING_REASON)
+        );
+        state.handle_idle_event(Seat::User, Event::Idled);
+        assert!(
+            !runtime::user_idle(dir.path()),
+            "user seat idling after Give back prematurely cleared active takeover agent seat"
+        );
+        assert_eq!(
+            runtime::paused(dir.path()).as_deref(),
+            Some(runtime::RESUME_PENDING_REASON)
+        );
+        state.handle_idle_event(Seat::Agent, Event::Idled);
+        assert!(runtime::user_idle(dir.path()));
+        assert_eq!(runtime::paused(dir.path()), None);
+
+        // Case 2: Agent seat was already active before takeover, user seat idles after Give back.
+        state.handle_idle_event(Seat::Agent, Event::Resumed);
+        state.handle_idle_event(Seat::User, Event::Resumed);
+        runtime::take_over(dir.path()).unwrap();
+        runtime::give_back(dir.path()).unwrap();
+        state.handle_idle_event(Seat::User, Event::Idled);
+        assert!(!runtime::user_idle(dir.path()));
+        assert_eq!(
+            runtime::paused(dir.path()).as_deref(),
+            Some(runtime::RESUME_PENDING_REASON)
+        );
+        state.handle_idle_event(Seat::Agent, Event::Idled);
+        assert!(runtime::user_idle(dir.path()));
+        assert_eq!(runtime::paused(dir.path()), None);
     }
 }

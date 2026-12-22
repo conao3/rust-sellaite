@@ -1,7 +1,10 @@
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -27,7 +30,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+
+const MAX_LAUNCH_LOG_BYTES: u64 = 16 * 1024 * 1024;
+
 const LAUNCH_LOG: &str = "launch.log";
+
+static LAUNCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub struct Desktop {
     runtime_dir: PathBuf,
@@ -43,6 +52,7 @@ pub struct Desktop {
     input: SeatInput,
     _user_devices: SeatInput,
     launched: Vec<Child>,
+    launch_log_bytes: Arc<AtomicU64>,
     _cleanup: runtime::Cleanup,
 }
 
@@ -156,8 +166,10 @@ fn stop_child(child: &mut Child) {
 }
 
 fn runtime_state(width: u32, height: u32, wayland_display: Option<String>) -> runtime::State {
+    let pid = std::process::id();
     runtime::State {
-        pid: std::process::id(),
+        pid,
+        start_time: launch::proc_stat(pid).map(|stat| stat.start_time),
         width,
         height,
         wayland_display,
@@ -259,6 +271,7 @@ impl Desktop {
             input,
             _user_devices: user_devices,
             launched: Vec::new(),
+            launch_log_bytes: Arc::new(AtomicU64::new(0)),
             _cleanup: cleanup,
         };
         desktop.start_services()?;
@@ -418,98 +431,143 @@ impl Desktop {
             .append(true)
             .open(&log_path)
             .map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
+        let (log_reader, log_writer) =
+            std::io::pipe().map_err(|e| format!("cannot create launch log pipe: {e}"))?;
+        let log_stderr = log_writer
+            .try_clone()
+            .map_err(|e| format!("cannot duplicate launch log pipe: {e}"))?;
+        let mut log_pump = Some(spawn_capped_log_pump(
+            log_reader,
+            log,
+            self.launch_log_bytes.clone(),
+            MAX_LAUNCH_LOG_BYTES,
+        ));
         let id = runtime::id_of(&self.runtime_dir)
             .unwrap_or_default()
             .to_string();
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .env_clear()
-            .envs(
-                [
-                    "PATH",
-                    "HOME",
-                    "USER",
-                    "LOGNAME",
-                    "SHELL",
-                    "LANG",
-                    "LANGUAGE",
-                    "LC_ALL",
-                    "LC_ADDRESS",
-                    "LC_COLLATE",
-                    "LC_CTYPE",
-                    "LC_IDENTIFICATION",
-                    "LC_MEASUREMENT",
-                    "LC_MESSAGES",
-                    "LC_MONETARY",
-                    "LC_NAME",
-                    "LC_NUMERIC",
-                    "LC_PAPER",
-                    "LC_TELEPHONE",
-                    "LC_TIME",
-                    "LOCALE_ARCHIVE",
-                    "TZ",
-                    "TERM",
-                    "TERMINFO",
-                    "TERMINFO_DIRS",
-                    "XDG_CONFIG_HOME",
-                    "XDG_CONFIG_DIRS",
-                    "XDG_DATA_HOME",
-                    "XDG_DATA_DIRS",
-                    "XDG_CACHE_HOME",
-                    "XDG_STATE_HOME",
-                    "FONTCONFIG_FILE",
-                    "FONTCONFIG_PATH",
-                    "DBUS_SESSION_BUS_ADDRESS",
-                    "AT_SPI_BUS_ADDRESS",
-                ]
-                .into_iter()
-                .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
-            )
-            .env("XDG_RUNTIME_DIR", &self.runtime_dir)
-            .env("WAYLAND_DISPLAY", &self.wayland_display)
-            .env("SWAYSOCK", &self.swaysock)
-            .env(launch::MARKER, id)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log);
+        let launch_token = format!(
+            "{id}-{}-{}",
+            std::process::id(),
+            LAUNCH_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
         let display = if self.xwayland {
             launch::xwayland_display(self.sway.0.id())
         } else {
             None
         };
-        if let Some(display) = &display {
-            command.env("DISPLAY", display);
-        }
-        unsafe {
-            command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        let child = spawn_child(&mut command, program)?;
+        let child = {
+            let mut command = Command::new(program);
+            command
+                .args(args)
+                .env_clear()
+                .envs(
+                    [
+                        "PATH",
+                        "HOME",
+                        "USER",
+                        "LOGNAME",
+                        "SHELL",
+                        "LANG",
+                        "LANGUAGE",
+                        "LC_ALL",
+                        "LC_ADDRESS",
+                        "LC_COLLATE",
+                        "LC_CTYPE",
+                        "LC_IDENTIFICATION",
+                        "LC_MEASUREMENT",
+                        "LC_MESSAGES",
+                        "LC_MONETARY",
+                        "LC_NAME",
+                        "LC_NUMERIC",
+                        "LC_PAPER",
+                        "LC_TELEPHONE",
+                        "LC_TIME",
+                        "LOCALE_ARCHIVE",
+                        "TZ",
+                        "TERM",
+                        "TERMINFO",
+                        "TERMINFO_DIRS",
+                        "XDG_CONFIG_HOME",
+                        "XDG_CONFIG_DIRS",
+                        "XDG_DATA_HOME",
+                        "XDG_DATA_DIRS",
+                        "XDG_CACHE_HOME",
+                        "XDG_STATE_HOME",
+                        "FONTCONFIG_FILE",
+                        "FONTCONFIG_PATH",
+                        "DBUS_SESSION_BUS_ADDRESS",
+                        "AT_SPI_BUS_ADDRESS",
+                    ]
+                    .into_iter()
+                    .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
+                )
+                .env("XDG_RUNTIME_DIR", &self.runtime_dir)
+                .env("WAYLAND_DISPLAY", &self.wayland_display)
+                .env("SWAYSOCK", &self.swaysock)
+                .env(launch::MARKER, id)
+                .env(launch::LAUNCH_MARKER, &launch_token)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log_writer))
+                .stderr(Stdio::from(log_stderr));
+            if let Some(display) = &display {
+                command.env("DISPLAY", display);
+            }
+            unsafe {
+                command.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+            spawn_child(&mut command, program)?
+        };
         let pid = child.id();
         self.launched.push(child);
         let child = self.launched.last_mut().unwrap();
+        let target = launch::LaunchTarget {
+            pid,
+            token: launch_token,
+        };
         let mut remapper =
             display.map(|display| launch::Remapper::new(display, self.swaysock.clone()));
         let window = match wait {
             Some(timeout) => {
                 let deadline = Instant::now() + timeout;
+                let mut exited = None;
                 loop {
                     if let Some(remapper) = &mut remapper {
-                        remapper.poll(pid);
+                        remapper.poll(&target);
                     }
-                    if let Some(window) = events.new_window_of(pid, deadline)? {
+                    if let Some(window) = events.new_window_of(&target, deadline)? {
                         break Some(window);
                     }
-                    if let Ok(Some(status)) = child.try_wait() {
+                    if exited.is_none()
+                        && let Ok(Some(status)) = child.try_wait()
+                    {
+                        exited = Some(status);
+                    }
+                    if let Some(status) = exited
+                        && !launch::launch_running(&target)
+                    {
+                        if let Some(pump) = log_pump.take() {
+                            let _ = pump.join();
+                        }
                         return Err(format!(
                             "{program} (pid {pid}) exited with {status} before a window mapped; its output is in {}",
                             log_path.display()
                         ));
                     }
                     if Instant::now() >= deadline {
+                        if let Some(status) = exited
+                            && !launch::launch_running(&target)
+                        {
+                            if let Some(pump) = log_pump.take() {
+                                let _ = pump.join();
+                            }
+                            return Err(format!(
+                                "{program} (pid {pid}) exited with {status} before a window mapped; its output is in {}",
+                                log_path.display()
+                            ));
+                        }
                         return Err(format!(
                             "{program} (pid {pid}) is running but mapped no window within {} ms; its output is in {}; stop_desktop stops it",
                             timeout.as_millis(),
@@ -522,9 +580,9 @@ impl Desktop {
                 if let Some(mut remapper) = remapper {
                     std::thread::spawn(move || {
                         let deadline = Instant::now() + Duration::from_secs(60);
-                        while Instant::now() < deadline && launch::running(pid) {
-                            remapper.poll(pid);
-                            if !matches!(events.new_window_of(pid, deadline), Ok(None)) {
+                        while Instant::now() < deadline && launch::launch_running(&target) {
+                            remapper.poll(&target);
+                            if !matches!(events.new_window_of(&target, deadline), Ok(None)) {
                                 break;
                             }
                         }
@@ -567,22 +625,104 @@ impl Desktop {
     }
 
     pub fn screenshot(&self) -> Result<Vec<u8>, String> {
-        let output = Command::new("grim")
-            .args(["-t", "png", "-"])
-            .env("XDG_RUNTIME_DIR", &self.runtime_dir)
-            .env("WAYLAND_DISPLAY", &self.wayland_display)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run grim (package: grim): {e}"))?;
-        if !output.status.success() {
+        run_command_with_timeout(
+            Command::new("grim")
+                .args(["-t", "png", "-"])
+                .env("XDG_RUNTIME_DIR", &self.runtime_dir)
+                .env("WAYLAND_DISPLAY", &self.wayland_display),
+            "grim",
+            "grim",
+            SCREENSHOT_TIMEOUT,
+        )
+    }
+}
+
+fn run_command_with_timeout(
+    command: &mut Command,
+    what: &str,
+    package: &str,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn_child(command, &format!("{what} (package: {package})"))?;
+    let mut stdout_pipe = child.stdout.take().unwrap();
+    let mut stderr_pipe = child.stderr.take().unwrap();
+    std::thread::scope(|scope| {
+        let stdout_reader = scope.spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let stderr_reader = scope.spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!("{what} timed out after {}s", timeout.as_secs()));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("cannot wait for {what}: {e}"));
+                }
+            }
+        };
+        let stdout = stdout_reader.join().unwrap_or_default();
+        let stderr = stderr_reader.join().unwrap_or_default();
+        if !status.success() {
             return Err(format!(
-                "grim failed with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
+                "{what} failed with {status}: {}",
+                String::from_utf8_lossy(&stderr)
             ));
         }
-        Ok(output.stdout)
-    }
+        Ok(stdout)
+    })
+}
+
+fn spawn_capped_log_pump(
+    mut reader: std::io::PipeReader,
+    mut log: fs::File,
+    total_bytes: Arc<AtomicU64>,
+    max_bytes: u64,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0_u8; 8192];
+        let mut noted_truncation = false;
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let prev = total_bytes.fetch_add(n as u64, Ordering::Relaxed);
+            if prev < max_bytes {
+                let allowed = (max_bytes - prev).min(n as u64) as usize;
+                let _ = log.write_all(&buf[..allowed]);
+                if allowed < n && !noted_truncation {
+                    let _ = log.write_all(
+                        b"\n[sellaite: launch.log reached limit; discarding further output]\n",
+                    );
+                    noted_truncation = true;
+                }
+            } else if !noted_truncation {
+                let _ = log.write_all(
+                    b"\n[sellaite: launch.log reached limit; discarding further output]\n",
+                );
+                noted_truncation = true;
+            }
+        }
+    })
 }
 
 impl Drop for Desktop {
@@ -594,6 +734,26 @@ impl Drop for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_log_pump_caps_output_without_breaking_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("launch.log");
+        let log = fs::File::create(&log_path).unwrap();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let total = Arc::new(AtomicU64::new(0));
+        let pump = spawn_capped_log_pump(reader, log, total, 64);
+
+        // Write far more than 64 bytes; writer must never get BrokenPipe.
+        writer.write_all(&[b'x'; 1024]).unwrap();
+        drop(writer);
+        pump.join().unwrap();
+
+        let content = fs::read_to_string(&log_path).unwrap();
+        assert!(content.starts_with(&"x".repeat(64)), "{content}");
+        assert!(content.contains("launch.log reached limit"), "{content}");
+        assert!(content.len() < 200, "unexpected size: {}", content.len());
+    }
 
     #[test]
     fn managed_child_reaps_the_worker_on_drop() {

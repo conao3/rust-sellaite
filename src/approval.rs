@@ -320,8 +320,12 @@ fn visible_window(swaysock: &Path, point: Option<(u32, u32)>) -> Result<Option<W
         .transpose()
 }
 
+fn atspi_library(value: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    value.filter(|v| !v.is_empty())
+}
+
 fn accessibility(desktop: &Desktop, point: Option<(u32, u32)>) -> Result<Option<Target>, String> {
-    let Some(library) = std::env::var_os("SELLAITE_ATSPI_LIBRARY") else {
+    let Some(library) = atspi_library(std::env::var_os("SELLAITE_ATSPI_LIBRARY")) else {
         return Ok(None);
     };
     let info = desktop.info();
@@ -417,6 +421,16 @@ mod tests {
         assert_eq!(
             ensure_not_paused(Some("the user pressed Stop in the dashboard".into())),
             Err("approval cancelled: the user pressed Stop in the dashboard".into())
+        );
+    }
+
+    #[test]
+    fn empty_atspi_library_env_is_treated_as_unset() {
+        assert_eq!(atspi_library(None), None);
+        assert_eq!(atspi_library(Some("".into())), None);
+        assert_eq!(
+            atspi_library(Some("libatspi.so.0".into())),
+            Some("libatspi.so.0".into())
         );
     }
 }

@@ -161,6 +161,22 @@ fn launch_opens_a_focused_window_and_stop_desktop_ends_every_launched_process() 
             .as_i64()
             .unwrap()
     );
+    let double_forked = mcp.call(
+        "launch",
+        json!({
+            "argv": [
+                "sh",
+                "-c",
+                "(setsid foot --app-id double-forked sleep 60 </dev/null >/dev/null 2>&1 &); exit 0"
+            ],
+            "wait_for_window": true
+        }),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(
+        double_forked["Window"]["AppId"], "double-forked",
+        "{double_forked}"
+    );
     let stable = mcp.call("wait_for_stable_screen", json!({"quiet_ms": 500}));
     println!("{}", stable["content"][0]["text"]);
 

@@ -18,6 +18,13 @@ const WINDOW_EVENT: u32 = 0x8000_0003;
 const POLL: Duration = Duration::from_millis(100);
 
 pub const MARKER: &str = "SELLAITE_DESKTOP";
+pub const LAUNCH_MARKER: &str = "SELLAITE_LAUNCH";
+
+#[derive(Clone)]
+pub struct LaunchTarget {
+    pub pid: u32,
+    pub token: String,
+}
 
 pub struct WindowEvents {
     stream: UnixStream,
@@ -96,12 +103,16 @@ impl WindowEvents {
         }
     }
 
-    pub fn new_window_of(&mut self, pid: u32, deadline: Instant) -> Result<Option<Value>, String> {
+    pub fn new_window_of(
+        &mut self,
+        target: &LaunchTarget,
+        deadline: Instant,
+    ) -> Result<Option<Value>, String> {
         match self.next(deadline)? {
             Some((WINDOW_EVENT, event)) if event["change"] == "new" => {
                 let owner = event["container"]["pid"].as_u64().map(|p| p as u32);
                 Ok(owner
-                    .filter(|&owner| descends_from(owner, pid))
+                    .filter(|&owner| belongs_to_launch(owner, target))
                     .map(|_| event["container"].clone()))
             }
             _ => Ok(None),
@@ -168,21 +179,21 @@ impl Remapper {
         }
     }
 
-    pub fn poll(&mut self, pid: u32) {
+    pub fn poll(&mut self, target: &LaunchTarget) {
         if self.disabled || Instant::now() < self.next_probe {
             return;
         }
         self.next_probe = Instant::now() + REMAP_PROBE;
-        if let Err(error) = self.probe(pid) {
+        if let Err(error) = self.probe(target) {
             eprintln!(
-                "sellaite: cannot check the X11 windows of pid {pid} on {}: {error}",
-                self.display
+                "sellaite: cannot check the X11 windows of pid {} on {}: {error}",
+                target.pid, self.display
             );
             self.disabled = true;
         }
     }
 
-    fn probe(&mut self, pid: u32) -> Result<(), String> {
+    fn probe(&mut self, target: &LaunchTarget) -> Result<(), String> {
         if self.x11.is_none() {
             if !xwayland_running(&self.display) {
                 return Ok(());
@@ -190,7 +201,7 @@ impl Remapper {
             self.x11 = Some(X11::connect(&self.display)?);
         }
         let x11 = self.x11.as_ref().unwrap();
-        let windows = x11.viewable_windows_of(pid)?;
+        let windows = x11.viewable_windows_of(target)?;
         self.unseen.retain(|window, _| windows.contains(window));
         if windows.is_empty() {
             return Ok(());
@@ -207,7 +218,8 @@ impl Remapper {
                 x11.remap(window)?;
                 self.unseen.insert(window, now);
                 eprintln!(
-                    "sellaite: remapped X11 window {window:#x} of pid {pid}, which was viewable for {} ms without a sway view",
+                    "sellaite: remapped X11 window {window:#x} of pid {}, which was viewable for {} ms without a sway view",
+                    target.pid,
                     now.duration_since(since).as_millis()
                 );
             }
@@ -237,7 +249,7 @@ impl X11 {
         })
     }
 
-    fn viewable_windows_of(&self, pid: u32) -> Result<Vec<u32>, String> {
+    fn viewable_windows_of(&self, target: &LaunchTarget) -> Result<Vec<u32>, String> {
         let children = self
             .conn
             .query_tree(self.root)
@@ -260,7 +272,7 @@ impl X11 {
             }
             if self
                 .owner(window)?
-                .is_some_and(|owner| descends_from(owner, pid))
+                .is_some_and(|owner| belongs_to_launch(owner, target))
             {
                 windows.push(window);
             }
@@ -368,20 +380,34 @@ pub fn swaymsg(swaysock: &Path, args: &[&str]) -> Result<Value, String> {
         .output()
         .map_err(|e| format!("cannot run swaymsg (package: sway): {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "swaymsg {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stdout)
-        ));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = match (stderr.trim(), stdout.trim()) {
+            ("", out) => out.to_string(),
+            (err, "") => err.to_string(),
+            (err, out) => format!("{err} ({out})"),
+        };
+        return Err(format!("swaymsg {args:?} failed: {detail}"));
     }
     serde_json::from_slice(&output.stdout).map_err(|e| format!("swaymsg: {e}"))
 }
 
-fn stat(pid: u32) -> Option<(char, u32)> {
+pub(crate) struct ProcStat {
+    pub state: char,
+    pub ppid: u32,
+    pub sid: u32,
+    pub start_time: u64,
+}
+
+pub(crate) fn proc_stat(pid: u32) -> Option<ProcStat> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let mut fields = stat.get(stat.rfind(')')? + 2..)?.split(' ');
-    let state = fields.next()?.chars().next()?;
-    let ppid = fields.next()?.parse().ok()?;
-    Some((state, ppid))
+    let fields: Vec<&str> = stat.get(stat.rfind(')')? + 2..)?.split(' ').collect();
+    Some(ProcStat {
+        state: fields.first()?.chars().next()?,
+        ppid: fields.get(1)?.parse().ok()?,
+        sid: fields.get(3)?.parse().ok()?,
+        start_time: fields.get(19)?.parse().ok()?,
+    })
 }
 
 fn descends_from(mut pid: u32, ancestor: u32) -> bool {
@@ -389,34 +415,55 @@ fn descends_from(mut pid: u32, ancestor: u32) -> bool {
         if pid == ancestor {
             return true;
         }
-        match stat(pid) {
-            Some((_, ppid)) if ppid > 1 => pid = ppid,
-            _ => return false,
+        let Some(stat) = proc_stat(pid) else {
+            return false;
+        };
+        if stat.sid == ancestor {
+            return true;
+        }
+        if stat.ppid > 1 {
+            pid = stat.ppid;
+        } else {
+            return false;
         }
     }
     false
 }
 
 pub fn running(pid: u32) -> bool {
-    stat(pid).is_some_and(|(state, _)| state != 'Z' && state != 'X')
+    proc_stat(pid).is_some_and(|stat| stat.state != 'Z' && stat.state != 'X')
 }
 
-pub fn marked(id: &str) -> Vec<u32> {
-    let needle = format!("{MARKER}={id}");
+fn has_env_var(pid: u32, key: &str, value: &str) -> bool {
+    let needle = format!("{key}={value}");
+    fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|env| env.split(|&b| b == 0).any(|var| var == needle.as_bytes()))
+}
+
+fn belongs_to_launch(owner: u32, target: &LaunchTarget) -> bool {
+    descends_from(owner, target.pid) || has_env_var(owner, LAUNCH_MARKER, &target.token)
+}
+
+pub fn launch_running(target: &LaunchTarget) -> bool {
+    running(target.pid) || !marked_by(LAUNCH_MARKER, &target.token).is_empty()
+}
+
+fn marked_by(key: &str, value: &str) -> Vec<u32> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
     let mut pids: Vec<u32> = entries
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().to_str()?.parse().ok())
-        .filter(|&pid| {
-            fs::read(format!("/proc/{pid}/environ"))
-                .is_ok_and(|env| env.split(|&b| b == 0).any(|var| var == needle.as_bytes()))
-        })
+        .filter(|&pid| has_env_var(pid, key, value))
         .filter(|&pid| running(pid))
         .collect();
     pids.sort_unstable();
     pids
+}
+
+pub fn marked(id: &str) -> Vec<u32> {
+    marked_by(MARKER, id)
 }
 
 pub fn signal(pids: &[u32], signal: libc::c_int) {

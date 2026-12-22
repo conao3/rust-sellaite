@@ -74,6 +74,7 @@ struct Bounds {
 
 impl Desktop {
     pub fn read(id: &str, dir: &std::path::Path) -> Self {
+        let _ = runtime::clear_orphaned_takeover(dir);
         let state = runtime::read_state(dir);
         let paused_reason = runtime::paused(dir);
         Self {
@@ -157,6 +158,7 @@ impl Mutation {
     async fn resume_desktop(&self, ctx: &Context<'_>, id: String) -> Result<Desktop> {
         let dir = desktop_dir(&id)?;
         let _control = ctx.data_unchecked::<SharedControl>().lock().await;
+        let _ = runtime::clear_orphaned_takeover(&dir);
         if runtime::taking_over(&dir) {
             return Err(Error::new("desktop takeover state changed"));
         }
