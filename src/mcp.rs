@@ -393,29 +393,8 @@ impl Server {
             return Err("quiet_ms must be at least 100 and timeout_ms must exceed quiet_ms".into());
         }
         let desktop = self.desktop()?;
-        let start = Instant::now();
-        let deadline = start + Duration::from_millis(timeout);
-        let mut previous = desktop.screenshot()?;
-        let mut unchanged_since = Instant::now();
-        loop {
-            std::thread::sleep(
-                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
-            );
-            let current = desktop.screenshot()?;
-            let now = Instant::now();
-            if now > deadline {
-                return Err(format!("screen did not settle within {timeout} ms"));
-            }
-            if current != previous {
-                previous = current;
-                unchanged_since = now;
-            } else if now.duration_since(unchanged_since) >= Duration::from_millis(quiet) {
-                return Ok(text_result(format!(
-                    "screen settled in {} ms",
-                    start.elapsed().as_millis()
-                )));
-            }
-        }
+        let settled_ms = wait_for_stable_with(quiet, timeout, || desktop.screenshot())?;
+        Ok(text_result(format!("screen settled in {settled_ms} ms")))
     }
 
     fn call_screenshot(&mut self, args: &Value) -> Result<Value, String> {
@@ -552,6 +531,32 @@ impl Server {
             }
         }
         Ok(())
+    }
+}
+
+fn wait_for_stable_with<F>(quiet: u64, timeout: u64, mut capture: F) -> Result<u128, String>
+where
+    F: FnMut() -> Result<Vec<u8>, String>,
+{
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(timeout);
+    let mut previous = capture()?;
+    let mut unchanged_since = Instant::now();
+    loop {
+        std::thread::sleep(
+            Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+        );
+        let current = capture()?;
+        let now = Instant::now();
+        if current != previous {
+            previous = current;
+            unchanged_since = now;
+        } else if now.duration_since(unchanged_since) >= Duration::from_millis(quiet) {
+            return Ok(start.elapsed().as_millis());
+        }
+        if now >= deadline {
+            return Err(format!("screen did not settle within {timeout} ms"));
+        }
     }
 }
 
@@ -887,5 +892,24 @@ mod tests {
             check_click_bounds(640, 480, 640, 480),
             Err("click (640, 480) is outside the 640x480 desktop".into())
         );
+    }
+
+    #[test]
+    fn wait_for_stable_screen_succeeds_at_the_deadline_boundary() {
+        // With quiet_ms=200, timeout_ms=260, and ~25ms per screenshot, the final check finishes
+        // slightly past deadline after remaining unchanged for >= 200ms.
+        let settled = wait_for_stable_with(200, 260, || {
+            std::thread::sleep(Duration::from_millis(25));
+            Ok(vec![1, 2, 3])
+        });
+        assert!(settled.is_ok(), "{settled:?}");
+
+        let mut frame = 0_u8;
+        let changing = wait_for_stable_with(200, 260, || {
+            frame = frame.wrapping_add(1);
+            std::thread::sleep(Duration::from_millis(25));
+            Ok(vec![frame])
+        });
+        assert_eq!(changing, Err("screen did not settle within 260 ms".into()));
     }
 }

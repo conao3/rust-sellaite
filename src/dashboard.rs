@@ -29,6 +29,9 @@ use tokio::sync::{Mutex, Notify};
 use crate::{graphql, runtime};
 
 const INDEX: &str = include_str!("dashboard.html");
+const APP_CSS: &str = include_str!("dashboard.css");
+const APP_JS: &str = include_str!("dashboard.js");
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const LOGIN_HEADER: &str = "Tailscale-User-Login";
 
 struct Site {
@@ -131,16 +134,45 @@ impl Config {
 }
 
 pub fn parse_origin(text: &str) -> Result<String, String> {
-    let text = text.strip_suffix('/').unwrap_or(text);
-    let authority = text
-        .strip_prefix("https://")
-        .ok_or_else(|| format!("{text} does not start with https://"))?;
-    if authority.parse::<axum::http::uri::Authority>().is_err() || authority.contains('@') {
-        return Err(format!(
-            "{text} is not an HTTPS origin (a scheme and a host with an optional port)"
-        ));
+    let trimmed = text.strip_suffix('/').unwrap_or(text);
+    let invalid =
+        || format!("{trimmed} is not an HTTPS origin (a scheme and a host with an optional port)");
+    let rest = if trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        &trimmed[8..]
+    } else {
+        return Err(format!("{trimmed} does not start with https://"));
+    };
+    if rest.is_empty() || rest.contains(['@', '/', '?', '#']) {
+        return Err(invalid());
     }
-    Ok(text.to_ascii_lowercase())
+    let authority = rest
+        .parse::<axum::http::uri::Authority>()
+        .map_err(|_| invalid())?;
+    let host = authority.host();
+    if host.is_empty() || host.trim_matches(['[', ']']).is_empty() {
+        return Err(invalid());
+    }
+    let after_host = rest.strip_prefix(host).ok_or_else(&invalid)?;
+    let lower_host = host.to_ascii_lowercase();
+    if after_host.is_empty() {
+        return Ok(format!("https://{lower_host}"));
+    }
+    let port_str = after_host.strip_prefix(':').ok_or_else(&invalid)?;
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let port: u16 = port_str.parse().map_err(|_| invalid())?;
+    if port == 0 {
+        return Err(invalid());
+    }
+    if port == 443 {
+        Ok(format!("https://{lower_host}"))
+    } else {
+        Ok(format!("https://{lower_host}:{port}"))
+    }
 }
 
 pub enum Token {
@@ -310,6 +342,19 @@ pub async fn serve(
     let shutdown_control = config.control.clone();
     let app = Router::new()
         .route("/", get(|| async { Html(INDEX) }))
+        .route(
+            "/app.css",
+            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    APP_JS,
+                )
+            }),
+        )
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/graphql", post(execute_graphql))
         .route("/api/desktops/{id}/vnc", get(vnc))
@@ -406,7 +451,7 @@ async fn authorize_request(
         (header::CACHE_CONTROL, "no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        (header::CONTENT_SECURITY_POLICY, CSP),
         (header::X_FRAME_OPTIONS, "DENY"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
@@ -508,16 +553,20 @@ async fn serve_file(
     {
         return Err(StatusCode::NOT_FOUND);
     }
-    let path = config
-        .novnc_dir
-        .join(path)
-        .canonicalize()
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    if !path.starts_with(&config.novnc_dir) || !path.is_file() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let bytes = std::fs::read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok(([(header::CONTENT_TYPE, content_type(&path))], bytes))
+    let novnc_dir = config.novnc_dir.clone();
+    let (mime, bytes) = tokio::task::spawn_blocking(move || {
+        let full = novnc_dir.join(path).canonicalize().ok()?;
+        if !full.starts_with(&novnc_dir) || !full.is_file() {
+            return None;
+        }
+        let bytes = std::fs::read(&full).ok()?;
+        Some((content_type(&full), bytes))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(([(header::CONTENT_TYPE, mime)], bytes))
 }
 
 #[derive(serde::Deserialize)]
@@ -554,6 +603,7 @@ async fn vnc(
         let mut pending = Vec::new();
         let mut handshake = 0;
         let mut encodings = Vec::new();
+        let mut extended_mouse_buttons = false;
         let mut controller: Option<(OwnedWriteHalf, tokio::task::JoinHandle<()>)> = None;
         'proxy: loop {
             tokio::select! {
@@ -564,23 +614,48 @@ async fn vnc(
                             pending.extend_from_slice(&data);
                             let mut remaining = pending.as_slice();
                             while !remaining.is_empty() {
-                                let (size, input) = match client_message(remaining, handshake) {
+                                let (size, input) = match client_message(remaining, handshake, extended_mouse_buttons) {
                                     Ok(Some(message)) => message,
                                     Ok(None) => break,
                                     Err(()) => break 'proxy,
                                 };
                                 if remaining.len() < size { break; }
-                                let control = config.control.lock().await;
-                                if control.connections[&connection].2 {
+                                let (retired, owns) = {
+                                    let control = config.control.lock().await;
+                                    let retired = control
+                                        .connections
+                                        .get(&connection)
+                                        .is_none_or(|(_, _, retired)| *retired);
+                                    (retired, !retired && control.owns(&id, &connection))
+                                };
+                                if retired {
                                     break 'proxy;
                                 }
                                 let message = &remaining[..size];
                                 if handshake == 3 && message[0] == 2 {
                                     encodings = message.to_vec();
+                                    let negotiated = has_extended_mouse_buttons(&encodings);
+                                    if let Some((writer, _)) = controller.as_mut() {
+                                        let forward = async {
+                                            writer.write_all(message).await?;
+                                            if negotiated && !extended_mouse_buttons {
+                                                let request_one_pixel = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+                                                writer.write_all(&request_one_pixel).await?;
+                                            }
+                                            Ok::<(), io::Error>(())
+                                        };
+                                        if !matches!(
+                                            tokio::time::timeout(Duration::from_secs(2), forward).await,
+                                            Ok(Ok(()))
+                                        ) {
+                                            break 'proxy;
+                                        }
+                                    }
+                                    extended_mouse_buttons = negotiated;
                                 }
                                 let target = if !input {
                                     Some(&mut outgoing)
-                                } else if control.owns(&id, &connection) {
+                                } else if owns {
                                     if controller.is_none() {
                                         match control_vnc(&dir, &encodings).await {
                                             Ok(connected) => controller = Some(connected),
@@ -664,14 +739,12 @@ async fn control_vnc(
         }
         let mut name = vec![0u8; name as usize];
         vnc.read_exact(&mut name).await?;
-        vnc.write_all(encodings).await?;
-        let extended_mouse_buttons = (-316_i32).to_be_bytes();
-        if encodings
-            .get(4..)
-            .is_some_and(|ids| ids.as_chunks::<4>().0.contains(&extended_mouse_buttons))
-        {
-            let request_one_pixel = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
-            vnc.write_all(&request_one_pixel).await?;
+        if !encodings.is_empty() {
+            vnc.write_all(encodings).await?;
+            if has_extended_mouse_buttons(encodings) {
+                let request_one_pixel = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+                vnc.write_all(&request_one_pixel).await?;
+            }
         }
         Ok(vnc)
     };
@@ -686,7 +759,18 @@ async fn control_vnc(
     Ok((writer, drain))
 }
 
-fn client_message(bytes: &[u8], handshake: u8) -> Result<Option<(usize, bool)>, ()> {
+fn has_extended_mouse_buttons(encodings: &[u8]) -> bool {
+    let extended = (-316_i32).to_be_bytes();
+    encodings
+        .get(4..)
+        .is_some_and(|ids| ids.as_chunks::<4>().0.contains(&extended))
+}
+
+fn client_message(
+    bytes: &[u8],
+    handshake: u8,
+    extended_mouse_buttons: bool,
+) -> Result<Option<(usize, bool)>, ()> {
     if handshake < 3 {
         return match handshake {
             0 if b"RFB 003.008\n".starts_with(&bytes[..bytes.len().min(12)]) => {
@@ -704,7 +788,14 @@ fn client_message(bytes: &[u8], handshake: u8) -> Result<Option<(usize, bool)>, 
         ),
         3 | 150 => (10, false),
         4 => (8, true),
-        5 if bytes.len() >= 2 => (if bytes[1] & 0x80 == 0 { 6 } else { 7 }, true),
+        5 if bytes.len() >= 2 => (
+            if extended_mouse_buttons && bytes[1] & 0x80 != 0 {
+                7
+            } else {
+                6
+            },
+            true,
+        ),
         6 if bytes.len() >= 8 => {
             let len = i32::from_be_bytes(bytes[4..8].try_into().unwrap()).unsigned_abs() as usize;
             if len > 1 << 20 {
@@ -803,9 +894,32 @@ mod tests {
             parse_origin("https://Box.example.ts.net:8731/").unwrap(),
             "https://box.example.ts.net:8731"
         );
-        assert!(parse_origin("box.example.ts.net").is_err());
-        assert!(parse_origin("https://box.example.ts.net/dashboard").is_err());
-        assert!(parse_origin("https://").is_err());
+        assert_eq!(
+            parse_origin("https://Box.example.ts.net:443/").unwrap(),
+            "https://box.example.ts.net"
+        );
+        assert_eq!(parse_origin("HTTPS://[::1]:443").unwrap(), "https://[::1]");
+        assert_eq!(
+            parse_origin("https://[::1]:8443/").unwrap(),
+            "https://[::1]:8443"
+        );
+        for bad in [
+            "box.example.ts.net",
+            "http://box.example.ts.net",
+            "https://box.example.ts.net/dashboard",
+            "https://box.example.ts.net//",
+            "https://box.example.ts.net?query=1",
+            "https://box.example.ts.net#frag",
+            "https://user@box.example.ts.net",
+            "https://box.example.ts.net:",
+            "https://box.example.ts.net:0",
+            "https://box.example.ts.net:65536",
+            "https://[::1]:",
+            "https://[]:443",
+            "https://",
+        ] {
+            assert!(parse_origin(bad).is_err(), "{bad} was accepted");
+        }
     }
 
     #[test]

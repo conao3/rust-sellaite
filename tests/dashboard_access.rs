@@ -174,6 +174,8 @@ fn forged_headers_cannot_reach_dashboard_routes() {
     let websocket_key = STANDARD.encode(b"the sample nonce");
     for (method, path) in [
         ("GET", "/"),
+        ("GET", "/app.css"),
+        ("GET", "/app.js"),
         ("GET", "/health"),
         ("GET", "/novnc/core/rfb.js"),
         ("POST", "/api/graphql"),
@@ -370,13 +372,24 @@ fn dashboard_responses_cannot_be_framed() {
     let host = ("Host", dashboard.address.as_str());
     let port = dashboard.address.rsplit_once(':').unwrap().1;
     let session = format!("sellaite-{port}={}", dashboard.token);
-    let (status, page) = dashboard.request("GET", "/", &[host, ("Cookie", &session)]);
-    assert_eq!(status, 200);
-    assert!(
-        page.lines()
-            .any(|line| line == "content-security-policy: frame-ancestors 'none'")
-    );
-    assert!(page.lines().any(|line| line == "x-frame-options: DENY"));
+    let expected_csp = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    for path in ["/", "/app.css", "/app.js", "/novnc/core/rfb.js"] {
+        assert_eq!(
+            dashboard.status("GET", path, &[host]),
+            403,
+            "unauthenticated {path} was served"
+        );
+        let (status, head) = dashboard.request("GET", path, &[host, ("Cookie", &session)]);
+        assert_eq!(status, 200, "{path}");
+        assert!(
+            head.lines().any(|line| line == expected_csp),
+            "missing CSP on {path}: {head}"
+        );
+        assert!(
+            head.lines().any(|line| line == "x-frame-options: DENY"),
+            "missing X-Frame-Options on {path}: {head}"
+        );
+    }
 }
 
 #[test]
