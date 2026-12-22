@@ -11,13 +11,13 @@ user's cursor or focus. See `README.md` for the goal.
   It sets `SELLAITE_NOVNC_DIR` to nixpkgs' noVNC.
 - `make check` checks formatting, Clippy, Rust dependencies, Lean proofs,
   proof hygiene, generated files and the exported schema, then runs
-  `cargo test`. CI runs `nix develop --command make check` followed by
-  `nix build`.
+  `cargo test`. CI runs `nix develop --command make check`,
+  `nix develop --command make audit` and `nix build`.
 - `make audit` runs `lake -d audit build --wfail` with lean-leanassay at
   `da091b2d76c449ecb2894de1e7f9650c5a2edb0f`. Run it after changing a
   generated function or a theorem.
-- `make format` — format every file with treefmt (`nixfmt`, `rustfmt`).
-- `nix run` — build and run the `sellaite` binary. The package is Linux
+- `make format` formats every file with treefmt (`nixfmt`, `rustfmt`).
+- `nix run` builds and runs the `sellaite` binary. The package is Linux
   only; on `aarch64-darwin` the flake has the devShell but no package.
 
 ## Lean and Rust
@@ -99,11 +99,10 @@ interprets in the keymap that sway serializes for it. Rust calls `split`,
   character of the text has a key exactly when it occurs in the text
   (`evdevKey_isSome`), and the key `k` of `c` is positive and slot `k - 1`
   holds `c` (`evdevKey_slot`), so distinct characters get distinct keys.
-- `#assay` (`audit/Audit/Keymap.lean`) on `split`, its worker `chunksFrom`,
-  `slots` and `evdevKey` covers 26 mutants. It reports 24 killed, 1 stillborn,
-  1 equivalent, and 0 holes, untested mutants or timeouts. The equivalent mutant replaces
-  `seen ++ [c]` with `[c] ++ seen`. `chunksFrom` reads only membership and
-  length from `seen`.
+- `#assay` (`audit/Audit/Keymap.lean`) on `split`, `chunksFrom`, `slots`,
+  `slotsFrom`, `evdevKey`, `position` and `positionFrom` covers 49 mutants.
+  It reports 46 killed, 3 stillborn, and 0 holes, untested mutants,
+  equivalent mutants or timeouts.
 - Outside the audit: `keysym`, `levels`, `layout`, `named_key`, `char_key`
   and `source` in Rust, which place the keys and render the keymap as xkb text.
   The unit tests `the_layout_keeps_the_base_keys_in_place` and
@@ -132,8 +131,8 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   Mod5 (`bit_xkbName`). `keymap::source` writes `m.xkbName` in the
   `modifier_map` of each modifier key, so the mask and the keymap agree.
 - `#assay` (`audit/Audit/Chord.lean`) on `chord`, `piecesFrom`, `pieces`,
-  `mask`, `Modifier.bit` and `Modifier.xkbName` covers 57 mutants. It reports
-  54 killed, 3 stillborn, and 0 holes, untested mutants, equivalent mutants or
+  `mask`, `Modifier.bit` and `Modifier.xkbName` covers 59 mutants. It reports
+  56 killed, 3 stillborn, and 0 holes, untested mutants, equivalent mutants or
   timeouts. The generator samples leading, trailing and repeated separators,
   which exercise the rejection of empty parts.
 - Outside the audit: the modifier and key name tables in Rust (`modifier`,
@@ -172,7 +171,7 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   `user-idle` and completes a pending resume, unless `user` is active or
   `seat0` is active during a Take over. Resume and Give back wait for idle
   when the user is active. Stop cancels a pending resume.
-- `runtime::remove_stale` (run when `mcp serve` starts) removes a directory
+- `runtime::remove_stale` (run when `mcp serve-mcp` starts) removes a directory
   whose `sellaite.json` names a dead process, or that has no `sellaite.json`,
   is older than 60 s and has no Wayland socket that accepts a connection.
 - `src/dashboard.rs` serves the dashboard, noVNC static files, the VNC
@@ -230,11 +229,11 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
 - Put `XDG_RUNTIME_DIR` under a short path (`mktemp -d /tmp/sel.XXXX`): the
   Wayland socket path is limited to 108 bytes and sway fails to start with a
   long runtime directory.
-- `tests/two_seats.rs` drives the real path: it starts `sellaite mcp serve`,
+- `tests/two_seats.rs` drives the real path: it starts `sellaite mcp serve-mcp`,
   opens two `foot` terminals in the desktop, clicks, types and presses keys
   through MCP, and checks with `swaymsg -t get_seats` that `user` keeps its
   focus. `ctrl+l` and `Return` must arrive in the agent's terminal as `^L`
-  and a newline, and `alt+Tab`, bound in sway to `focus right`, must move
+  and a newline, and `alt+Tab`, bound in sway to `focus left`, must move
   only the agent seat's focus. `Shift+a`, `shift+a`, `a`, `A` and `shift+A`
   must then arrive as `AAaAA`. `nix build`
   runs it in the sandbox, so `nativeCheckInputs` carries `sway-unwrapped`,
@@ -262,7 +261,7 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   arrives as `a`). It is skipped only when `Xwayland` is not on `PATH`. The devShell and `nativeCheckInputs` carry
   `xwayland` and `xterm`.
 - `tests/dashboard.rs` checks pause end to end: stale runtime directories
-  are removed when `mcp serve` starts, the agent's `click`, `type` and `key`
+  are removed when `mcp serve-mcp` starts, the agent's `click`, `type` and `key`
   leave `user` idle, a raw RFB client on `vnc.sock` that only connects does
   not pause, its pointer event pauses the agent, the input tools then return
   the pause error, and the dashboard's Resume and Stop work (and refuse a

@@ -194,16 +194,16 @@ configuration examples.
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `start_desktop` | `width`, `height` (default 1280x720), `xwayland` (default true, including when null) | Starts a headless sway with 2 seats, `seat0` for the agent and `user` for you, a VNC server (wayvnc) on `user` (`VncSocket`), and a second one on `seat0` (`vnc-control.sock`) that the dashboard uses for Take over. Set `xwayland` to `false` for a Wayland-only desktop. Returns `Id`, `XdgRuntimeDir`, `WaylandDisplay`, `Swaysock` and `VncSocket`. |
+| `start_desktop` | `width` (1 to 7680, default 1280), `height` (1 to 4320, default 720), `xwayland` (default true, including when null) | Starts a headless sway with 2 seats, `seat0` for the agent and `user` for you, a VNC server (wayvnc) on `user` (`VncSocket`), and a second one on `seat0` (`vnc-control.sock`) that the dashboard uses for Take over. Set `xwayland` to `false` for a Wayland-only desktop. Returns `Id`, `Width`, `Height`, `XdgRuntimeDir`, `WaylandDisplay`, `Swaysock` and `VncSocket`. |
 | `get_desktop_status` | | Reports the desktop's `Id`, `Width`, `Height`, `PauseReason` (null when not paused) and liveness of sway, both VNC workers and the user-seat watcher under `Services`. It works while paused and sends no input. Liveness does not guarantee that a service is responsive. |
 | `stop_desktop` | | Stops sway, wayvnc and the processes carrying the desktop's `SELLAITE_DESKTOP` marker. |
-| `launch` | `argv`, `wait_for_window` (default false), `timeout_ms` (default 10000, at most 60000) | Starts a program in the desktop, detached, with the desktop's `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `SWAYSOCK`, and the desktop's Xwayland `DISPLAY` when sway runs Xwayland, and returns its `Pid`. With `wait_for_window`, returns once a window of the program or of a process it started has mapped, with `Window` (`Id`, `AppId`, `Pid`, `Name`, and `Class` for an X11 window), or an error when the program exits first or the timeout passes. |
-| `wait_for_stable_screen` | `quiet_ms` (default 500), `timeout_ms` (default 10000) | Samples the desktop until its screenshots agree for the quiet period, then reports elapsed time. Use after a window maps. This measures visual stability and can time out on animating screens. |
+| `launch` | `argv`, `wait_for_window` (default false), `timeout_ms` (default 10000, at most 60000) | Starts a program in the desktop, detached, with the desktop's `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `SWAYSOCK`, and the desktop's Xwayland `DISPLAY` when sway runs Xwayland, and returns its `Pid` and `Log` (the path to `launch.log`). With `wait_for_window`, returns once a window of the program or of a process it started has mapped, with `Window` (`Id`, `AppId`, `Pid`, `Name`, and `Class` for an X11 window), or an error when the program exits first or the timeout passes. |
+| `wait_for_stable_screen` | `quiet_ms` (100 to 30000, default 500), `timeout_ms` (default 10000, at most 30000; must exceed `quiet_ms`) | Samples the desktop until its screenshots agree for the quiet period, then reports elapsed time. Use after a window maps. This measures visual stability and can time out on animating screens. |
 | `wait` | `milliseconds` (at most 30000) | Sleeps. |
 | `screenshot` | | Returns the whole desktop as a PNG image. |
-| `click` | `x`, `y`, `button` (`left`, `right`, `middle`) | Moves the agent's pointer and clicks. |
-| `type` | `text` | Types the text into the window that has the agent's keyboard focus. An X11 window receives printable ASCII, Return, Tab, BackSpace and Escape; other characters return an error. |
-| `key` | `keys` (`Return`, `ctrl+l`, `alt+Tab`, ...) | Presses a key or a chord on the agent's keyboard, with the modifiers (`shift`, `ctrl`, `alt`, `super`) held as modifier state. |
+| `click` | `x`, `y`, `button` (`left`, `right`, `middle`), `intent`, `domain` | Moves the agent's pointer and clicks. Optional `intent` (`ordinary`, `send`, `submit`, `purchase`, `password`, `navigate`) and `domain` declare sensitive actions for approval. |
+| `type` | `text` (at most 65536 characters), `intent`, `domain` | Types the text into the window that has the agent's keyboard focus, checking optional `intent` and `domain` for sensitive text entry. An X11 window receives printable ASCII, Return, Tab, BackSpace and Escape; other characters return an error. |
+| `key` | `keys` (`Return`, `ctrl+l`, `alt+Tab`, ...; at most 256 characters) | Presses a key or a chord on the agent's keyboard, with the modifiers (`shift`, `ctrl`, `alt`, `super`) held as modifier state. |
 
 The agent's clicks and keystrokes come from a virtual pointer and a virtual keyboard created on `seat0`, so they move only that seat's cursor and focus. Your seat keeps its own focus. sway advertises `seat0` first, and clients that use only the first `wl_seat`, such as Chromium and Google Chrome on Wayland (`--ozone-platform=wayland`), get the agent's input.
 
@@ -277,7 +277,7 @@ through a short-lived decision file in the private runtime directory.
 sellaite dashboard start-dashboard
 ```
 
-The dashboard listens on loopback (default `127.0.0.1:8730`, configurable with `--address`) and prints its startup URL as `{"Url": ...}`. Open that URL to exchange its access token for an HttpOnly browser cookie and redirect to the dashboard. Keep the startup URL private. By default, each start generates a new token. The dashboard lists the desktops that running `sellaite mcp serve-mcp` processes of the same user have started and shows the selected one (`?desktop=<Id>`) through noVNC in view-only mode.
+The dashboard listens on loopback (default `127.0.0.1:8730`, configurable with `--address`) and prints its startup URLs as `{"Url": ..., "PublicUrls": [...]}`. Open that URL to exchange its access token for an HttpOnly browser cookie and redirect to the dashboard. Keep the startup URL private. By default, each start generates a new token. The dashboard lists the desktops that running `sellaite mcp serve-mcp` processes of the same user have started and shows the selected one (`?desktop=<Id>`) through noVNC in view-only mode.
 
 For an always-on dashboard, pass `--token-file /path/to/dashboard-token` in an existing private directory. The dashboard creates a missing file with mode `0600` and refuses files with group or other permissions. With the same token file and listening address, the startup URL and existing browser cookies continue to work across restarts.
 
@@ -369,20 +369,22 @@ The server speaks MCP over stdio and accepts the protocol versions 2025-11-25, 2
   sockets under `/tmp/sel.<Id>` to stay within that limit. If you start sway
   yourself, use a short, private `XDG_RUNTIME_DIR`, for example one created
   with `mktemp -d /tmp/wayland.XXXXXX`.
-- **An X11 window never appears.** wlroots 0.20.2, which sway 1.12 uses, can
-  leave an X11 window unmapped when Xwayland commits the window's first frame
-  before wlroots pairs the window with its surface. The window is mapped on
-  the X side but invisible to sway. wlroots fixed it upstream in
+- **An X11 window never appears.** wlroots 0.20.2, which sway 1.12 on some
+  distributions uses, can leave an X11 window unmapped when Xwayland commits
+  the window's first frame before wlroots pairs the window with its surface.
+  The window is mapped on the X side but invisible to sway. wlroots fixed it
+  upstream in
   [08a9f9f1](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/08a9f9f14fc8fd173d1768588699d2e152b6cde6),
-  which isn't in a release yet, and the Nix package of sellaite runs a sway
-  built with that patch. With another sway, `launch` recovers the window:
-  while it waits for a window, it checks the desktop's Xwayland every 250 ms,
-  and a top-level window of the launched program (or of a process it started)
-  that has been viewable for 500 ms without a sway view is unmapped and mapped
-  again, which gives it a new surface. sellaite writes `sellaite: remapped X11
-  window ...` to its standard error when it does this. In 950 runs of the
-  xterm test with an unpatched sway, `launch` returned `mapped no window` 4
-  times without the recovery and 0 times with it.
+  included in wlroots 0.20.3, and the Nix package of sellaite uses standard
+  `sway-unwrapped` built with wlroots 0.20.3. On a sway built against an older
+  wlroots without that fix, `launch` recovers the window: while it waits for a
+  window, it checks the desktop's Xwayland every 250 ms, and a top-level
+  window of the launched program (or of a process it started) that has been
+  viewable for 500 ms without a sway view is unmapped and mapped again, which
+  gives it a new surface. sellaite writes `sellaite: remapped X11 window ...`
+  to its standard error when it does this. In 950 runs of the xterm test with
+  an unpatched sway, `launch` returned `mapped no window` 4 times without the
+  recovery and 0 times with it.
 - **Codex waits for tool approval.** In an interactive Codex session, use
   `/mcp` to check that sellaite is active, then review and approve the tool
   call when prompted. For an unattended run that needs pre-approval, set
@@ -428,8 +430,8 @@ nix run          # run it
 with warnings treated as errors. `make audit` uses lean-leanassay at
 `da091b2d76c449ecb2894de1e7f9650c5a2edb0f`.
 
-`make check` and CI check locked Rust dependencies for advisories and license
-requirements using cargo-deny. The headless sway tests exercise keyboard
+`make check` and CI check locked Rust dependencies for advisories, license
+requirements and allowed registry sources using cargo-deny. The headless sway tests exercise keyboard
 chords through MCP and verify that the agent's input preserves the user seat's
 focus, and a test Wayland client that binds only the first `wl_seat` checks
 that the agent's input and the dashboard's Take over input reach it.

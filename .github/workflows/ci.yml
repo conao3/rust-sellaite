@@ -8,11 +8,16 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
       - name: Check formatting, dependencies, proofs, and tests
         run: nix develop --command make check
+      - name: Audit theorems with leanassay
+        run: nix develop --command make audit
       - run: nix build
   cargo-install:
     runs-on: ubuntu-latest
@@ -26,6 +31,8 @@ jobs:
             image: archlinux:base
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - env:
           IMAGE: ${{ matrix.image }}
           DISTRO: ${{ matrix.distro }}

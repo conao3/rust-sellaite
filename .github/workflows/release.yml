@@ -129,6 +129,8 @@ jobs:
           ref: v${{ needs.check.outputs.version }}
           persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
+      - name: Prepare the development shell
+        run: nix develop --command true
       - uses: rust-lang/crates-io-auth-action@v1.0.6
         id: auth
       - name: Publish crate

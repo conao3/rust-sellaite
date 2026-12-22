@@ -2,7 +2,7 @@
 check:
 	nix fmt -- --ci
 	cargo clippy --all-targets -- -D warnings
-	cargo deny --locked check advisories licenses
+	cargo deny --locked check advisories licenses sources
 	lake -d lean build --wfail
 	leankeel --output text source check-source --config leankeel.toml --paths lean/LeanRustGen
 	git diff --exit-code -- .leanfran lean
