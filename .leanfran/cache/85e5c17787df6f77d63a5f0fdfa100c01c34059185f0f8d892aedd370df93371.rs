@@ -523,18 +523,17 @@ pub(crate) unsafe fn l_model_Modifier_bit(mut x_1: u8) -> Obj {
     unused_unsafe,
     clippy::all
 )]
-pub(crate) unsafe fn l_model_piecesFrom(mut x_1: Obj, mut x_2: Obj) -> Obj {
-    let mut x_3: Obj = rt::lean_box(0);
+pub(crate) unsafe fn l_model_piecesFrom(mut x_1: Obj, mut x_2: Obj, mut x_3: Obj) -> Obj {
     let mut x_4: Obj = rt::lean_box(0);
     let mut x_5: Obj = rt::lean_box(0);
     let mut x_6: Obj = rt::lean_box(0);
+    let mut x_7: Obj = rt::lean_box(0);
     let mut x_8: Obj = rt::lean_box(0);
-    let mut x_9: u8 = 0;
-    let mut x_10: u32 = 0;
-    let mut x_11: u32 = 0;
-    let mut x_12: u8 = 0;
-    let mut x_13: Obj = rt::lean_box(0);
-    let mut x_15: Obj = rt::lean_box(0);
+    let mut x_10: Obj = rt::lean_box(0);
+    let mut x_11: u8 = 0;
+    let mut x_12: u32 = 0;
+    let mut x_13: u32 = 0;
+    let mut x_14: u8 = 0;
     let mut x_16: Obj = rt::lean_box(0);
     let mut x_17: Obj = rt::lean_box(0);
     let mut x_18: Obj = rt::lean_box(0);
@@ -542,42 +541,44 @@ pub(crate) unsafe fn l_model_piecesFrom(mut x_1: Obj, mut x_2: Obj) -> Obj {
     let mut x_20: Obj = rt::lean_box(0);
     let mut x_22: Obj = rt::lean_box(0);
     let mut x_23: Obj = rt::lean_box(0);
-    let mut x_24: u8 = 0;
+    let mut x_24: Obj = rt::lean_box(0);
+    let mut x_25: u8 = 0;
     let mut __blk: u32 = 0;
     'body: loop {
         match __blk {
-            0 => match rt::lean_obj_tag(x_2) {
+            0 => match rt::lean_obj_tag(x_3) {
                 0 => {
-                    x_3 = rt::lean_box(0);
-                    x_4 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                    rt::lean_ctor_set(x_4, 0, x_1);
-                    rt::lean_ctor_set(x_4, 1, x_3);
-                    return x_4;
+                    x_4 = l_List_reverse___redArg(x_1);
+                    x_5 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
+                    rt::lean_ctor_set(x_5, 0, x_4);
+                    rt::lean_ctor_set(x_5, 1, x_2);
+                    x_6 = l_List_reverse___redArg(x_5);
+                    return x_6;
                 }
                 1 => {
-                    x_5 = rt::lean_ctor_get(x_2, 0);
-                    x_6 = rt::lean_ctor_get(x_2, 1);
-                    x_24 = (!rt::lean_is_exclusive(x_2)) as u8;
-                    match x_24 as u32 {
+                    x_7 = rt::lean_ctor_get(x_3, 0);
+                    x_8 = rt::lean_ctor_get(x_3, 1);
+                    x_25 = (!rt::lean_is_exclusive(x_3)) as u8;
+                    match x_25 as u32 {
                         0 => {
                             {
-                                let t_0 = x_2;
-                                let t_1 = x_24;
-                                x_8 = t_0;
-                                x_9 = t_1;
+                                let t_0 = x_3;
+                                let t_1 = x_25;
+                                x_10 = t_0;
+                                x_11 = t_1;
                             }
                             __blk = 1;
                             continue 'body;
                         }
                         1 => {
-                            rt::lean_inc(x_6);
-                            rt::lean_inc(x_5);
-                            rt::lean_dec(x_2);
+                            rt::lean_inc(x_8);
+                            rt::lean_inc(x_7);
+                            rt::lean_dec(x_3);
                             {
                                 let t_0 = rt::lean_box(0);
-                                let t_1 = x_24;
-                                x_8 = t_0;
-                                x_9 = t_1;
+                                let t_1 = x_25;
+                                x_10 = t_0;
+                                x_11 = t_1;
                             }
                             __blk = 1;
                             continue 'body;
@@ -588,65 +589,62 @@ pub(crate) unsafe fn l_model_piecesFrom(mut x_1: Obj, mut x_2: Obj) -> Obj {
                 _ => rt::lean_internal_panic_unreachable(),
             },
             1 => {
-                x_10 = 43u32;
-                x_11 = rt::lean_unbox_uint32(x_5);
-                x_12 = rt::lean_uint32_dec_eq(x_11, x_10);
-                match x_12 as u32 {
-                    0 => {
-                        x_13 = rt::lean_box(0);
-                        match x_9 as u32 {
-                            0 => {
-                                rt::lean_ctor_set(x_8, 1, x_13);
-                                {
-                                    let t_0 = x_8;
-                                    x_15 = t_0;
-                                }
-                                __blk = 2;
-                                continue 'body;
+                x_12 = 43u32;
+                x_13 = rt::lean_unbox_uint32(x_7);
+                x_14 = rt::lean_uint32_dec_eq(x_13, x_12);
+                match x_14 as u32 {
+                    0 => match x_11 as u32 {
+                        0 => {
+                            rt::lean_ctor_set(x_10, 1, x_1);
+                            {
+                                let t_0 = x_10;
+                                x_16 = t_0;
                             }
-                            1 => {
-                                x_18 = rt::lean_alloc_ctor(
-                                    1,
-                                    2,
-                                    0 * core::mem::size_of::<usize>() as u32 + 0,
-                                );
-                                rt::lean_ctor_set(x_18, 0, x_5);
-                                rt::lean_ctor_set(x_18, 1, x_13);
-                                {
-                                    let t_0 = x_18;
-                                    x_15 = t_0;
-                                }
-                                __blk = 2;
-                                continue 'body;
-                            }
-                            _ => rt::lean_internal_panic_unreachable(),
+                            __blk = 2;
+                            continue 'body;
                         }
-                    }
+                        1 => {
+                            x_18 = rt::lean_alloc_ctor(
+                                1,
+                                2,
+                                0 * core::mem::size_of::<usize>() as u32 + 0,
+                            );
+                            rt::lean_ctor_set(x_18, 0, x_7);
+                            rt::lean_ctor_set(x_18, 1, x_1);
+                            {
+                                let t_0 = x_18;
+                                x_16 = t_0;
+                            }
+                            __blk = 2;
+                            continue 'body;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    },
                     1 => {
-                        rt::lean_dec(x_5);
+                        rt::lean_dec(x_7);
                         x_19 = rt::lean_box(0);
-                        x_20 = l_model_piecesFrom(x_19, x_6);
-                        match x_9 as u32 {
+                        x_20 = l_List_reverse___redArg(x_1);
+                        match x_11 as u32 {
                             0 => {
-                                rt::lean_ctor_set(x_8, 1, x_20);
-                                rt::lean_ctor_set(x_8, 0, x_1);
+                                rt::lean_ctor_set(x_10, 1, x_2);
+                                rt::lean_ctor_set(x_10, 0, x_20);
                                 {
-                                    let t_0 = x_8;
+                                    let t_0 = x_10;
                                     x_22 = t_0;
                                 }
                                 __blk = 3;
                                 continue 'body;
                             }
                             1 => {
-                                x_23 = rt::lean_alloc_ctor(
+                                x_24 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_23, 0, x_1);
-                                rt::lean_ctor_set(x_23, 1, x_20);
+                                rt::lean_ctor_set(x_24, 0, x_20);
+                                rt::lean_ctor_set(x_24, 1, x_2);
                                 {
-                                    let t_0 = x_23;
+                                    let t_0 = x_24;
                                     x_22 = t_0;
                                 }
                                 __blk = 3;
@@ -659,40 +657,32 @@ pub(crate) unsafe fn l_model_piecesFrom(mut x_1: Obj, mut x_2: Obj) -> Obj {
                 }
             }
             2 => {
-                x_16 = l_List_appendTR___redArg(x_1, x_15);
                 {
                     let t_0 = x_16;
-                    let t_1 = x_6;
+                    let t_1 = x_2;
+                    let t_2 = x_8;
                     x_1 = t_0;
                     x_2 = t_1;
+                    x_3 = t_2;
                 }
                 __blk = 0;
                 continue 'body;
             }
             3 => {
-                return x_22;
+                {
+                    let t_0 = x_19;
+                    let t_1 = x_22;
+                    let t_2 = x_8;
+                    x_1 = t_0;
+                    x_2 = t_1;
+                    x_3 = t_2;
+                }
+                __blk = 0;
+                continue 'body;
             }
             _ => rt::lean_internal_panic_unreachable(),
         }
     }
-}
-
-#[allow(
-    dead_code,
-    non_snake_case,
-    unused_mut,
-    unused_assignments,
-    unused_variables,
-    unreachable_code,
-    unused_unsafe,
-    clippy::all
-)]
-pub(crate) unsafe fn l_List_appendTR___redArg(mut x_1: Obj, mut x_2: Obj) -> Obj {
-    let mut x_3: Obj = rt::lean_box(0);
-    let mut x_4: Obj = rt::lean_box(0);
-    x_3 = l_List_reverse___redArg(x_1);
-    x_4 = l_List_reverseAux___redArg(x_3, x_2);
-    return x_4;
 }
 
 #[allow(
@@ -824,7 +814,7 @@ pub(crate) unsafe fn l_model_pieces(mut x_1: Obj) -> Obj {
     let mut x_2: Obj = rt::lean_box(0);
     let mut x_3: Obj = rt::lean_box(0);
     x_2 = rt::lean_box(0);
-    x_3 = l_model_piecesFrom(x_2, x_1);
+    x_3 = l_model_piecesFrom(x_2, x_2, x_1);
     return x_3;
 }
 
@@ -969,6 +959,24 @@ pub(crate) unsafe fn l_model_join___boxed__const__1() -> Obj {
     let v = l_model_join___boxed__const__1_init();
     rt::lean_mark_persistent(v);
     CELL.with(|c| *c.get_or_init(|| v))
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_List_appendTR___redArg(mut x_1: Obj, mut x_2: Obj) -> Obj {
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    x_3 = l_List_reverse___redArg(x_1);
+    x_4 = l_List_reverseAux___redArg(x_3, x_2);
+    return x_4;
 }
 
 #[allow(
@@ -1382,13 +1390,16 @@ pub fn modifier_bit(arg0: Modifier) -> rt::Nat {
     }
 }
 
-#[doc = "Lean: `model.piecesFrom : List Char → List Char → List (List Char)` (module `LeanRustGen.Embed.sellaite.h8018860ef218dbee.model`)."]
+#[doc = "Lean: `model.piecesFrom : List Char → List (List Char) → List Char → List (List Char)` (module `LeanRustGen.Embed.sellaite.h8018860ef218dbee.model`)."]
 #[::leanfran::exported("model.piecesFrom")]
-pub fn pieces_from(cur: Vec<char>, arg1: Vec<char>) -> Vec<Vec<char>> {
+pub fn pieces_from(cur_rev: Vec<char>, acc_rev: Vec<Vec<char>>, arg2: Vec<char>) -> Vec<Vec<char>> {
     unsafe {
-        let __a0: Obj = rt::list_to_lean(cur, |v0| rt::ToLean::to_lean(v0));
-        let __a1: Obj = rt::list_to_lean(arg1, |v0| rt::ToLean::to_lean(v0));
-        let __r: Obj = l_model_piecesFrom(__a0, __a1);
+        let __a0: Obj = rt::list_to_lean(cur_rev, |v0| rt::ToLean::to_lean(v0));
+        let __a1: Obj = rt::list_to_lean(acc_rev, |v0| {
+            rt::list_to_lean(v0, |v1| rt::ToLean::to_lean(v1))
+        });
+        let __a2: Obj = rt::list_to_lean(arg2, |v0| rt::ToLean::to_lean(v0));
+        let __r: Obj = l_model_piecesFrom(__a0, __a1, __a2);
         let __v = rt::list_from_lean(__r, |v0| {
             rt::list_from_lean(v0, |v1| <char as rt::FromLean>::from_lean(v1))
         });
@@ -1497,15 +1508,17 @@ pub mod lean {
             rt::Lean::from_owned(__r)
         }
     }
-    #[doc = "`pieces_from` on handles. Lean: `model.piecesFrom : List Char → List Char → List (List Char)` (module `LeanRustGen.Embed.sellaite.h8018860ef218dbee.model`)."]
+    #[doc = "`pieces_from` on handles. Lean: `model.piecesFrom : List Char → List (List Char) → List Char → List (List Char)` (module `LeanRustGen.Embed.sellaite.h8018860ef218dbee.model`)."]
     pub fn pieces_from(
-        cur: impl rt::IntoLean<rt::List<char>>,
-        arg1: impl rt::IntoLean<rt::List<char>>,
+        cur_rev: impl rt::IntoLean<rt::List<char>>,
+        acc_rev: impl rt::IntoLean<rt::List<rt::List<char>>>,
+        arg2: impl rt::IntoLean<rt::List<char>>,
     ) -> rt::Lean<rt::List<rt::List<char>>> {
         unsafe {
-            let __a0: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cur);
-            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg1);
-            let __r: Obj = l_model_piecesFrom(__a0, __a1);
+            let __a0: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cur_rev);
+            let __a1: Obj = rt::IntoLean::<rt::List<rt::List<char>>>::into_obj(acc_rev);
+            let __a2: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg2);
+            let __r: Obj = l_model_piecesFrom(__a0, __a1, __a2);
             rt::Lean::from_owned(__r)
         }
     }
@@ -1584,15 +1597,17 @@ pub mod local {
             rt::Local::from_owned(__r)
         }
     }
-    #[doc = "`pieces_from` on handles. Lean: `model.piecesFrom : List Char → List Char → List (List Char)` (module `LeanRustGen.Embed.sellaite.h8018860ef218dbee.model`)."]
+    #[doc = "`pieces_from` on handles. Lean: `model.piecesFrom : List Char → List (List Char) → List Char → List (List Char)` (module `LeanRustGen.Embed.sellaite.h8018860ef218dbee.model`)."]
     pub fn pieces_from(
-        cur: impl rt::IntoLean<rt::List<char>>,
-        arg1: impl rt::IntoLean<rt::List<char>>,
+        cur_rev: impl rt::IntoLean<rt::List<char>>,
+        acc_rev: impl rt::IntoLean<rt::List<rt::List<char>>>,
+        arg2: impl rt::IntoLean<rt::List<char>>,
     ) -> rt::Local<rt::List<rt::List<char>>> {
         unsafe {
-            let __a0: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cur);
-            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg1);
-            let __r: Obj = l_model_piecesFrom(__a0, __a1);
+            let __a0: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cur_rev);
+            let __a1: Obj = rt::IntoLean::<rt::List<rt::List<char>>>::into_obj(acc_rev);
+            let __a2: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg2);
+            let __r: Obj = l_model_piecesFrom(__a0, __a1, __a2);
             rt::Local::from_owned(__r)
         }
     }

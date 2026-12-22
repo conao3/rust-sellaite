@@ -4,26 +4,32 @@ leanfran::lean! {
     def addSlot (acc : List Char) (c : Char) : List Char :=
       if c ∈ acc then acc else acc ++ [c]
 
-    def slotsFrom (acc : List Char) : List Char → List Char
-      | [] => acc
-      | c :: cs => slotsFrom (addSlot acc c) cs
+    def slotsFrom (accRev : List Char) : List Char → List Char
+      | [] => accRev.reverse
+      | c :: cs => slotsFrom (if c ∈ accRev then accRev else c :: accRev) cs
 
     def slots (text : List Char) : List Char := slotsFrom [] text
 
-    def position (c : Char) : List Char → Option Nat
+    def positionFrom (c : Char) (i : Nat) : List Char → Option Nat
       | [] => none
-      | s :: ss => if s = c then some 0 else (position c ss).map (· + 1)
+      | s :: ss => if s = c then some i else positionFrom c (i + 1) ss
+
+    def position (c : Char) (l : List Char) : Option Nat := positionFrom c 0 l
 
     def evdevKey (slots : List Char) (c : Char) : Option Nat := (position c slots).map (· + 1)
 
-    def chunksFrom (cap : Nat) (cur : List Char) (seen : List Char) : List Char → List (List Char)
-      | [] => if cur = [] then [] else [cur]
+    def chunksFrom (cap : Nat) (curRev : List Char) (seen : List Char)
+        (accRev : List (List Char)) : List Char → List (List Char)
+      | [] =>
+        if curRev = [] then accRev.reverse
+        else (curRev.reverse :: accRev).reverse
       | c :: cs =>
-        if c ∈ seen then chunksFrom cap (cur ++ [c]) seen cs
-        else if seen.length < cap then chunksFrom cap (cur ++ [c]) (seen ++ [c]) cs
-        else cur :: chunksFrom cap [c] [c] cs
+        if c ∈ seen then chunksFrom cap (c :: curRev) seen accRev cs
+        else if seen.length < cap then chunksFrom cap (c :: curRev) (c :: seen) accRev cs
+        else chunksFrom cap [c] [c] (curRev.reverse :: accRev) cs
 
-    def split (cap : Nat) (text : List Char) : List (List Char) := chunksFrom cap [] [] text
+    def split (cap : Nat) (text : List Char) : List (List Char) :=
+      chunksFrom cap [] [] [] text
 
     def chained (cap : Nat) : List (List Char) → Bool
       | p :: q :: r =>
@@ -39,24 +45,87 @@ leanfran::lean! {
       · rw [List.nodup_append]; simp_all
         intro a ha hac; subst hac; contradiction
 
-    theorem mem_slotsFrom (acc text : List Char) (d : Char) :
-        d ∈ slotsFrom acc text ↔ d ∈ acc ∨ d ∈ text := by
-      induction text generalizing acc with
+    theorem mem_slotsFrom (accRev text : List Char) (d : Char) :
+        d ∈ slotsFrom accRev text ↔ d ∈ accRev ∨ d ∈ text := by
+      induction text generalizing accRev with
       | nil => simp [slotsFrom]
-      | cons c cs ih => simp only [slotsFrom, ih, mem_addSlot, List.mem_cons, or_assoc]
+      | cons c cs ih =>
+        unfold slotsFrom
+        rw [ih]
+        by_cases hc : c ∈ accRev
+        · simp only [hc, ite_true, List.mem_cons]
+          constructor
+          · rintro (h | h)
+            · exact Or.inl h
+            · exact Or.inr (Or.inr h)
+          · rintro (h | rfl | h)
+            · exact Or.inl h
+            · exact Or.inl hc
+            · exact Or.inr h
+        · simp only [hc, ite_false, List.mem_cons]
+          constructor
+          · rintro ((rfl | h) | h)
+            · exact Or.inr (Or.inl rfl)
+            · exact Or.inl h
+            · exact Or.inr (Or.inr h)
+          · rintro (h | rfl | h)
+            · exact Or.inl (Or.inr h)
+            · exact Or.inl (Or.inl rfl)
+            · exact Or.inr h
 
-    theorem nodup_slotsFrom (acc text : List Char) (h : acc.Nodup) : (slotsFrom acc text).Nodup := by
-      induction text generalizing acc with
-      | nil => exact h
-      | cons c cs ih => exact ih _ (nodup_addSlot acc c h)
+    theorem nodup_reverse : ∀ (l : List Char), l.Nodup → l.reverse.Nodup
+      | [], _ => List.nodup_nil
+      | c :: cs, h => by
+        obtain ⟨hc, hcs⟩ := List.nodup_cons.mp h
+        simp only [List.reverse_cons, List.nodup_append]
+        refine ⟨nodup_reverse cs hcs, by simp, ?_⟩
+        intro a ha b hb hab; subst hab
+        simp only [List.mem_reverse] at ha
+        simp only [List.mem_singleton] at hb; subst hb
+        exact hc ha
+
+    theorem nodup_slotsFrom (accRev text : List Char) (h : accRev.Nodup) :
+        (slotsFrom accRev text).Nodup := by
+      induction text generalizing accRev with
+      | nil => simpa [slotsFrom] using nodup_reverse accRev h
+      | cons c cs ih =>
+        unfold slotsFrom
+        split
+        · exact ih accRev h
+        · next hc => exact ih (c :: accRev) (List.nodup_cons.mpr ⟨hc, h⟩)
+
+    theorem positionFrom_add (c : Char) (i : Nat) (l : List Char) :
+        positionFrom c i l = (positionFrom c 0 l).map (i + ·) := by
+      induction l generalizing i with
+      | nil => simp [positionFrom]
+      | cons s ss ih =>
+        by_cases h : s = c
+        · simp [positionFrom, h]
+        · simp only [positionFrom, h, ite_false]
+          rw [ih (i + 1), ih 1]
+          cases positionFrom c 0 ss with
+          | none => rfl
+          | some k => simp; omega
+
+    theorem position_cons (c s : Char) (ss : List Char) :
+        position c (s :: ss) = if s = c then some 0 else (position c ss).map (· + 1) := by
+      unfold position
+      by_cases h : s = c
+      · simp [positionFrom, h]
+      · simp only [positionFrom, h, ite_false]
+        rw [positionFrom_add]
+        cases positionFrom c 0 ss with
+        | none => rfl
+        | some k => simp; omega
 
     theorem position_isSome (c : Char) (l : List Char) : (position c l).isSome ↔ c ∈ l := by
       induction l with
-      | nil => simp [position]
+      | nil => simp [position, positionFrom]
       | cons s ss ih =>
+        rw [position_cons]
         by_cases h : s = c
-        · simp [position, h]
-        · simp only [position, h, ite_false, Option.isSome_map, ih, List.mem_cons]
+        · simp [h]
+        · simp only [h, ite_false, Option.isSome_map, ih, List.mem_cons]
           constructor
           · exact Or.inr
           · rintro (h' | h')
@@ -66,11 +135,12 @@ leanfran::lean! {
     theorem position_get (c : Char) (l : List Char) :
         (position c l).all (fun i => l[i]? == some c) := by
       induction l with
-      | nil => simp [position]
+      | nil => simp [position, positionFrom]
       | cons s ss ih =>
+        rw [position_cons]
         by_cases h : s = c
-        · simp [position, h]
-        · simp only [position, h, ite_false]
+        · simp [h]
+        · simp only [h, ite_false]
           cases hp : position c ss <;> simp_all
 
     theorem evdevKey_isSome (text : List Char) (c : Char) :
@@ -86,77 +156,121 @@ leanfran::lean! {
     theorem slots_nodup (text : List Char) : (slots text).Nodup :=
       nodup_slotsFrom [] text List.nodup_nil
 
-
-    theorem slotsFrom_snoc (acc l : List Char) (c : Char) :
-        slotsFrom acc (l ++ [c]) = addSlot (slotsFrom acc l) c := by
-      induction l generalizing acc with
-      | nil => rfl
-      | cons d ds ih => exact ih _
+    theorem slotsFrom_snoc (accRev l : List Char) (c : Char) :
+        slotsFrom accRev (l ++ [c]) = addSlot (slotsFrom accRev l) c := by
+      induction l generalizing accRev with
+      | nil =>
+        simp only [List.nil_append, slotsFrom, addSlot, List.mem_reverse]
+        split <;> simp
+      | cons d ds ih =>
+        simp only [List.cons_append, slotsFrom]
+        exact ih _
 
     theorem slots_snoc (l : List Char) (c : Char) : slots (l ++ [c]) = addSlot (slots l) c :=
       slotsFrom_snoc [] l c
 
-    theorem flatten_chunksFrom (cap : Nat) (cur seen text : List Char) :
-        (chunksFrom cap cur seen text).flatten = cur ++ text := by
-      induction text generalizing cur seen with
-      | nil => unfold chunksFrom; split <;> simp_all
+    theorem chunksFrom_acc (cap : Nat) (curRev seen : List Char)
+        (accRev : List (List Char)) (text : List Char) :
+        chunksFrom cap curRev seen accRev text =
+          accRev.reverse ++ chunksFrom cap curRev seen [] text := by
+      induction text generalizing curRev seen accRev with
+      | nil =>
+        unfold chunksFrom
+        split <;> simp
       | cons c cs ih =>
         unfold chunksFrom
         split
-        · rw [ih]; simp
+        · exact ih (c :: curRev) seen accRev
         · split
-          · rw [ih]; simp
-          · simp [ih]
+          · exact ih (c :: curRev) (c :: seen) accRev
+          · rw [ih [c] [c] (curRev.reverse :: accRev), ih [c] [c] [curRev.reverse]]
+            simp [List.append_assoc]
+
+    theorem flatten_chunksFrom (cap : Nat) (curRev seen : List Char)
+        (accRev : List (List Char)) (text : List Char) :
+        (chunksFrom cap curRev seen accRev text).flatten =
+          accRev.reverse.flatten ++ curRev.reverse ++ text := by
+      induction text generalizing curRev seen accRev with
+      | nil =>
+        unfold chunksFrom
+        split <;> simp_all
+      | cons c cs ih =>
+        unfold chunksFrom
+        split
+        · rw [ih]; simp [List.append_assoc]
+        · split
+          · rw [ih]; simp [List.append_assoc]
+          · rw [ih]; simp [List.append_assoc]
 
     theorem flatten_split (cap : Nat) (text : List Char) : (split cap text).flatten = text := by
       simp [split, flatten_chunksFrom]
 
-    theorem chunksFrom_spec (cap : Nat) (hcap : 0 < cap) (cs cur seen : List Char)
-        (hseen : seen = slots cur) (hle : seen.length ≤ cap) :
-        (∀ p ∈ chunksFrom cap cur seen cs, p ≠ [] ∧ (slots p).length ≤ cap) ∧
-        chained cap (chunksFrom cap cur seen cs) = true ∧
-        (cur ≠ [] → ∃ t r, chunksFrom cap cur seen cs = (cur ++ t) :: r) := by
-      induction cs generalizing cur seen with
+    theorem chunksFrom_spec (cap : Nat) (hcap : 0 < cap) (cs curRev seen : List Char)
+        (hseen : seen = (slots curRev.reverse).reverse) (hle : seen.length ≤ cap) :
+        (∀ p ∈ chunksFrom cap curRev seen [] cs, p ≠ [] ∧ (slots p).length ≤ cap) ∧
+        chained cap (chunksFrom cap curRev seen [] cs) = true ∧
+        (curRev ≠ [] → ∃ t r, chunksFrom cap curRev seen [] cs = (curRev.reverse ++ t) :: r) := by
+      induction cs generalizing curRev seen with
       | nil =>
         unfold chunksFrom
-        by_cases h : cur = []
+        by_cases h : curRev = []
         · simp [h, chained]
-        · simp only [h, ite_false]
+        · simp only [h, ite_false, List.reverse_singleton]
+          have hrev : curRev.reverse ≠ [] := by simpa using h
+          have hlen : (slots curRev.reverse).length ≤ cap := by
+            have := congrArg List.length hseen
+            simp at this
+            omega
           refine ⟨?_, by simp [chained], fun _ => ⟨[], [], by simp⟩⟩
-          intro p hp; simp at hp; subst hp; exact ⟨h, hseen ▸ hle⟩
+          intro p hp; simp at hp; subst hp; exact ⟨hrev, hlen⟩
       | cons c cs ih =>
         unfold chunksFrom
         by_cases hc : c ∈ seen
         · simp only [hc, ite_true]
-          have hs : seen = slots (cur ++ [c]) := by rw [slots_snoc, ← hseen]; simp [addSlot, hc]
-          obtain ⟨h1, h2, h3⟩ := ih (cur ++ [c]) seen hs hle
+          have hc' : c ∈ slots curRev.reverse := by
+            rw [hseen, List.mem_reverse] at hc; exact hc
+          have hs : seen = (slots (c :: curRev).reverse).reverse := by
+            simp [slots_snoc, addSlot, hc', hseen]
+          obtain ⟨h1, h2, h3⟩ := ih (c :: curRev) seen hs hle
           refine ⟨h1, h2, fun _ => ?_⟩
           obtain ⟨t, r, e⟩ := h3 (by simp)
-          exact ⟨[c] ++ t, r, by simpa using e⟩
+          exact ⟨[c] ++ t, r, by simpa [List.append_assoc] using e⟩
         · simp only [hc, ite_false]
+          have hc' : c ∉ slots curRev.reverse := by
+            intro m; apply hc; rw [hseen, List.mem_reverse]; exact m
           by_cases hl : seen.length < cap
           · simp only [hl, ite_true]
-            have hs : seen ++ [c] = slots (cur ++ [c]) := by rw [slots_snoc, ← hseen]; simp [addSlot, hc]
-            obtain ⟨h1, h2, h3⟩ := ih (cur ++ [c]) (seen ++ [c]) hs (by simp; omega)
+            have hs : c :: seen = (slots (c :: curRev).reverse).reverse := by
+              simp [slots_snoc, addSlot, hc', hseen]
+            obtain ⟨h1, h2, h3⟩ := ih (c :: curRev) (c :: seen) hs (by simp; omega)
             refine ⟨h1, h2, fun _ => ?_⟩
             obtain ⟨t, r, e⟩ := h3 (by simp)
-            exact ⟨[c] ++ t, r, by simpa using e⟩
+            exact ⟨[c] ++ t, r, by simpa [List.append_assoc] using e⟩
           · simp only [hl, ite_false]
-            have hs : [c] = slots [c] := by simp [slots, slotsFrom, addSlot]
+            rw [chunksFrom_acc cap [c] [c] [curRev.reverse] cs]
+            simp only [List.reverse_singleton, List.singleton_append]
+            have hs : [c] = (slots [c].reverse).reverse := by
+              simp [slots, slotsFrom]
             obtain ⟨h1, h2, h3⟩ := ih [c] [c] hs (by simp; omega)
-            have hcur : cur ≠ [] := by
-              intro e; apply hl; rw [hseen, e]; simp [slots, slotsFrom]; exact hcap
+            have hcur : curRev.reverse ≠ [] := by
+              intro e; apply hl
+              have hnil : curRev = [] := List.reverse_eq_nil_iff.mp e
+              rw [hseen, hnil]; simp [slots, slotsFrom]; exact hcap
+            have hlen : (slots curRev.reverse).length = seen.length := by
+              have := congrArg List.length hseen
+              simpa using this.symm
             obtain ⟨t, r, e⟩ := h3 (by simp)
-            refine ⟨?_, ?_, fun _ => ⟨[], chunksFrom cap [c] [c] cs, by simp⟩⟩
+            refine ⟨?_, ?_, fun _ => ⟨[], chunksFrom cap [c] [c] [] cs, by simp⟩⟩
             · intro p hp
               simp only [List.mem_cons] at hp
               rcases hp with rfl | hp
-              · exact ⟨hcur, by rw [← hseen]; omega⟩
+              · exact ⟨hcur, by omega⟩
               · exact h1 p hp
             · rw [e]; rw [e] at h2
-              have hcs : c ∉ cur := by
-                intro m; apply hc; rw [hseen]; exact (mem_slotsFrom [] cur c).2 (Or.inr m)
-              simp only [chained, ← hseen, Bool.and_eq_true, beq_iff_eq]
+              have hcs : c ∉ curRev := by
+                intro m; apply hc'
+                exact (mem_slotsFrom [] curRev.reverse c).2 (Or.inr (List.mem_reverse.mpr m))
+              simp only [chained, Bool.and_eq_true, beq_iff_eq]
               refine ⟨⟨by omega, ?_⟩, h2⟩
               simp [hcs]
 
@@ -378,5 +492,29 @@ mod tests {
         assert!(source.contains("key <K144> { [ Return ] };"));
         assert!(source.contains("key <K148> { [ U3042 ] };"));
         assert!(super::source(&layout(&['é'])).contains("key <K148> { [ U00E9 ] };"));
+    }
+
+    #[test]
+    fn chunks_handle_long_inputs_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let ascii: Vec<char> = (0..50_000)
+                    .map(|i| (b'a' + (i % 26) as u8) as char)
+                    .collect();
+                let single = chunks(&ascii);
+                assert_eq!(single.len(), 1);
+                assert_eq!(single[0], ascii);
+
+                let cjk: Vec<char> = (0..50_000u32)
+                    .map(|i| char::from_u32(0x4e00 + i % 500).unwrap())
+                    .collect();
+                let many = chunks(&cjk);
+                assert!(many.len() > 400);
+                assert_eq!(many.concat(), cjk);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

@@ -27,11 +27,13 @@ leanfran::lean! {
       | [] => 0
       | m :: ms => 2 ^ m.bit ||| mask ms
 
-    def piecesFrom (cur : List Char) : List Char → List (List Char)
-      | [] => [cur]
-      | c :: cs => if c = '+' then cur :: piecesFrom [] cs else piecesFrom (cur ++ [c]) cs
+    def piecesFrom (curRev : List Char) (accRev : List (List Char)) : List Char → List (List Char)
+      | [] => (curRev.reverse :: accRev).reverse
+      | c :: cs =>
+        if c = '+' then piecesFrom [] (curRev.reverse :: accRev) cs
+        else piecesFrom (c :: curRev) accRev cs
 
-    def pieces (text : List Char) : List (List Char) := piecesFrom [] text
+    def pieces (text : List Char) : List (List Char) := piecesFrom [] [] text
 
     def join : List (List Char) → List Char
       | [] => []
@@ -57,48 +59,62 @@ leanfran::lean! {
       | nil => simp [mask]
       | cons m ms ih => simp [mask, Nat.testBit_or, Nat.testBit_two_pow, ih]
 
-    theorem piecesFrom_ne_nil (cur text : List Char) : piecesFrom cur text ≠ [] := by
-      induction text generalizing cur with
+    theorem piecesFrom_ne_nil (curRev : List Char) (accRev : List (List Char)) (text : List Char) :
+        piecesFrom curRev accRev text ≠ [] := by
+      induction text generalizing curRev accRev with
       | nil => simp [piecesFrom]
       | cons c cs ih =>
         unfold piecesFrom
-        split
-        · simp
-        · exact ih _
+        split <;> exact ih _ _
 
-    theorem join_piecesFrom (cur text : List Char) : join (piecesFrom cur text) = cur ++ text := by
-      induction text generalizing cur with
-      | nil => simp [piecesFrom, join]
+    theorem join_append_pair (xs : List (List Char)) (a b : List Char) :
+        join (xs ++ [a, b]) = join (xs ++ [a ++ '+' :: b]) := by
+      induction xs with
+      | nil => simp [join]
+      | cons x xs ih =>
+        cases xs with
+        | nil => simp [join]
+        | cons y ys =>
+          simp only [List.cons_append, join]
+          simpa using congrArg (fun t => x ++ '+' :: t) ih
+
+    theorem join_piecesFrom (curRev : List Char) (accRev : List (List Char)) (text : List Char) :
+        join (piecesFrom curRev accRev text) = join (accRev.reverse ++ [curRev.reverse ++ text]) := by
+      induction text generalizing curRev accRev with
+      | nil => simp [piecesFrom]
       | cons c cs ih =>
         unfold piecesFrom
         split
         · next h =>
           subst h
-          obtain ⟨q, r, e⟩ : ∃ q r, piecesFrom [] cs = q :: r := by
-            cases hp : piecesFrom [] cs with
-            | nil => exact absurd hp (piecesFrom_ne_nil _ _)
-            | cons q r => exact ⟨q, r, rfl⟩
-          have := ih []
-          rw [e] at this ⊢
-          simp [join, this]
-        · rw [ih]; simp
+          rw [ih]
+          simpa [List.append_assoc] using join_append_pair accRev.reverse curRev.reverse cs
+        · rw [ih]; simp [List.append_assoc]
 
-    theorem plus_not_mem_piecesFrom (cur text : List Char) (h : '+' ∉ cur) :
-        ∀ p ∈ piecesFrom cur text, '+' ∉ p := by
-      induction text generalizing cur with
-      | nil => simp [piecesFrom]; exact h
+    theorem plus_not_mem_piecesFrom (curRev : List Char) (accRev : List (List Char))
+        (text : List Char) (hcur : '+' ∉ curRev) (hacc : ∀ p ∈ accRev, '+' ∉ p) :
+        ∀ p ∈ piecesFrom curRev accRev text, '+' ∉ p := by
+      induction text generalizing curRev accRev with
+      | nil =>
+        intro p hp
+        simp only [piecesFrom, List.mem_reverse, List.mem_cons] at hp
+        rcases hp with rfl | hp
+        · simpa using hcur
+        · exact hacc p hp
       | cons c cs ih =>
         unfold piecesFrom
         split
-        · intro p hp
+        · apply ih [] (curRev.reverse :: accRev) (by simp)
+          intro p hp
           simp only [List.mem_cons] at hp
           rcases hp with rfl | hp
-          · exact h
-          · exact ih [] (by simp) p hp
-        · next hc => exact ih _ (by simp; exact ⟨h, fun e => hc e.symm⟩)
+          · simpa using hcur
+          · exact hacc p hp
+        · next hc =>
+          exact ih (c :: curRev) accRev (by simp; exact ⟨fun e => hc e.symm, hcur⟩) hacc
 
     theorem join_pieces (text : List Char) : join (pieces text) = text := by
-      simp [pieces, join_piecesFrom]
+      simp [pieces, join_piecesFrom, join]
 
     theorem dropLast_append_getLast? (l : List (List Char)) (k : List Char) (h : l.getLast? = some k) :
         l.dropLast ++ [k] = l := by
@@ -126,7 +142,7 @@ leanfran::lean! {
             apply hany
             simp only [List.any_eq_true]
             exact ⟨[], hp, rfl⟩
-          · have := plus_not_mem_piecesFrom [] text (by simp) p hp
+          · have := plus_not_mem_piecesFrom [] [] text (by simp) (by simp) p hp
             simpa using this
         · rfl
 
@@ -293,5 +309,26 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?} was accepted");
         }
+    }
+
+    #[test]
+    fn chord_handles_many_separators_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                assert_eq!(model::chord(vec!['+'; 20_000]), None);
+                let mut long = Vec::with_capacity(40_001);
+                for _ in 0..20_000 {
+                    long.push('a');
+                    long.push('+');
+                }
+                long.push('b');
+                let (mods, key) = model::chord(long).expect("non-empty parts");
+                assert_eq!(mods.len(), 20_000);
+                assert_eq!(key, vec!['b']);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
