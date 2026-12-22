@@ -70,9 +70,8 @@ fn error_text(mcp: &mut Mcp, tool: &str, arguments: Value) -> String {
 
 #[test]
 fn launch_opens_a_focused_window_and_stop_desktop_ends_every_launched_process() {
-    let out = std::env::temp_dir().join(format!("sellaite-launch-{}", std::process::id()));
-    std::fs::create_dir_all(&out).unwrap();
-    let file = out.join("out");
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("out");
 
     let mut mcp = Mcp::spawn_with_env([
         ("SELLAITE_TEST_SECRET", "test-secret"),
@@ -165,9 +164,9 @@ fn launch_opens_a_focused_window_and_stop_desktop_ends_every_launched_process() 
         "launch",
         json!({
             "argv": [
-                "sh",
+                "python3",
                 "-c",
-                "(setsid foot --app-id double-forked sleep 60 </dev/null >/dev/null 2>&1 &); exit 0"
+                "import os; os.fork() and os._exit(0); os.setsid(); os.fork() and os._exit(0); os.execlp('foot', 'foot', '--app-id', 'double-forked', 'sleep', '60')"
             ],
             "wait_for_window": true
         }),
@@ -196,7 +195,6 @@ fn launch_opens_a_focused_window_and_stop_desktop_ends_every_launched_process() 
     );
     assert!(marked(&id).is_empty());
     assert!(!runtime_dir.exists());
-    let _ = std::fs::remove_dir_all(&out);
     for name in [b"SELLAITE_TEST_SECRET=".as_slice(), b"SSH_AUTH_SOCK="] {
         assert!(
             !environment.iter().any(|entry| entry.starts_with(name)),
@@ -391,9 +389,8 @@ fn launch_opens_an_x11_window_through_the_desktops_xwayland() {
         .unwrap();
         return;
     }
-    let out = std::env::temp_dir().join(format!("sellaite-xterm-{}", std::process::id()));
-    std::fs::create_dir_all(&out).unwrap();
-    let file = out.join("typed");
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("typed");
     let mut mcp = Mcp::spawn_with_env([("DISPLAY", ":sellaite-user-display")]);
     let info = mcp.call("start_desktop", json!({}))["structuredContent"].clone();
     let swaysock = PathBuf::from(info["Swaysock"].as_str().unwrap());
@@ -466,7 +463,6 @@ fn launch_opens_an_x11_window_through_the_desktops_xwayland() {
     );
     let message = error_text(&mut mcp, "key", json!({"keys": "ctrl+é"}));
     assert!(message.contains("X11 window"), "{message}");
-    std::fs::remove_dir_all(&out).unwrap();
 
     mcp.call("stop_desktop", json!({}));
     assert!(!running(xterm), "xterm outlived stop_desktop");

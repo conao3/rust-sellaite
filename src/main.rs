@@ -28,7 +28,7 @@ struct Cli {
     command: Command,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Output {
     Json,
     Text,
@@ -189,7 +189,15 @@ enum SchemaCommand {
 }
 
 fn parse_cli() -> Result<Cli, clap::Error> {
-    let mut args: Vec<_> = std::env::args_os().collect();
+    parse_cli_from(std::env::args_os())
+}
+
+fn parse_cli_from<I, T>(args: I) -> Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString>,
+{
+    let mut args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
     if let [prefix @ .., group, subcommand, help] = args.as_slice()
         && !prefix.is_empty()
         && help == "help"
@@ -208,33 +216,33 @@ fn parse_cli() -> Result<Cli, clap::Error> {
     Cli::try_parse_from(args)
 }
 
-fn print_result(output: Output, result: Value) {
+fn format_result(output: Output, result: &Value) -> String {
+    use std::fmt::Write;
+
     if matches!(output, Output::Json) {
-        println!("{result}");
-        return;
+        return format!("{result}\n");
     }
     let rows = result
         .get("Desktops")
         .and_then(Value::as_array)
-        .map_or_else(|| std::slice::from_ref(&result), Vec::as_slice);
+        .map_or_else(|| std::slice::from_ref(result), Vec::as_slice);
     let Some(fields) = rows.first().and_then(Value::as_object) else {
-        return;
+        return String::new();
     };
     let render = |value: &Value| {
         value
             .as_str()
             .map_or_else(|| value.to_string(), str::to_owned)
     };
+    let mut out = String::new();
     if matches!(output, Output::Text) {
         for row in rows {
-            println!(
-                "{}",
-                fields
-                    .keys()
-                    .map(|key| render(&row[key]))
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            );
+            let line = fields
+                .keys()
+                .map(|key| render(&row[key]))
+                .collect::<Vec<_>>()
+                .join("\t");
+            let _ = writeln!(out, "{line}");
         }
     } else {
         let cells: Vec<Vec<String>> = rows
@@ -264,11 +272,16 @@ fn print_result(output: Output, result: Value) {
                 .collect::<Vec<_>>()
                 .join(" | ")
         };
-        println!("{}", line(fields.keys().cloned().collect()));
+        let _ = writeln!(out, "{}", line(fields.keys().cloned().collect()));
         for row in cells {
-            println!("{}", line(row));
+            let _ = writeln!(out, "{}", line(row));
         }
     }
+    out
+}
+
+fn print_result(output: Output, result: Value) {
+    print!("{}", format_result(output, &result));
 }
 
 fn main() {
@@ -359,11 +372,220 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::Cli;
+    use super::*;
     use clap::CommandFactory;
+    use clap::error::ErrorKind;
 
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn formats_json_text_and_table_results() {
+        let desktops = json!({
+            "Desktops": [
+                {"Id": "Ab12Cd", "Notes": "first\nsecond", "Paused": false, "Width": 1280},
+                {"Id": "Zy98Xw", "Notes": "日本", "Paused": true, "Width": 800},
+            ]
+        });
+
+        let json_out = format_result(Output::Json, &desktops);
+        assert_eq!(
+            serde_json::from_str::<Value>(json_out.trim_end()).unwrap(),
+            desktops
+        );
+
+        assert_eq!(
+            format_result(Output::Text, &desktops),
+            "Ab12Cd\tfirst\nsecond\tfalse\t1280\nZy98Xw\t日本\ttrue\t800\n"
+        );
+
+        assert_eq!(
+            format_result(Output::Table, &desktops),
+            concat!(
+                "Id     | Notes         | Paused | Width\n",
+                "Ab12Cd | first\\nsecond | false  | 1280 \n",
+                "Zy98Xw | 日本            | true   | 800  \n",
+            )
+        );
+
+        // Single-object results render directly, while empty Desktops arrays or scalars emit nothing.
+        let single = json!({"Sdl": "type Query {\n  ok: Boolean!\n}"});
+        assert_eq!(
+            format_result(Output::Text, &single),
+            "type Query {\n  ok: Boolean!\n}\n"
+        );
+        assert_eq!(
+            format_result(Output::Table, &single),
+            "Sdl                            \ntype Query {\\n  ok: Boolean!\\n}\n"
+        );
+        assert_eq!(format_result(Output::Text, &json!({"Desktops": []})), "");
+        assert_eq!(format_result(Output::Table, &json!({"Desktops": []})), "");
+        assert_eq!(format_result(Output::Table, &json!(42)), "");
+    }
+
+    #[test]
+    fn parses_cli_commands_help_rewrites_and_validation_errors() {
+        // Subcommand trailing `help` rewrites to `--help` (exit 0 / !use_stderr()).
+        for args in [
+            vec!["sellaite", "desktop", "list-desktops", "help"],
+            vec!["sellaite", "schema", "get-sdl", "help"],
+            vec!["sellaite", "mcp", "serve-mcp", "help"],
+            vec!["sellaite", "dashboard", "start-dashboard", "help"],
+            vec![
+                "sellaite",
+                "--output",
+                "table",
+                "desktop",
+                "create-note",
+                "help",
+            ],
+        ] {
+            let err = parse_cli_from(args.clone()).err().expect("expected help");
+            assert_eq!(err.kind(), ErrorKind::DisplayHelp, "{args:?}");
+            assert!(!err.use_stderr(), "{args:?}");
+        }
+
+        // Unknown subcommands keep failing with a stderr usage error.
+        let bad_help = parse_cli_from(["sellaite", "desktop", "unknown", "help"])
+            .err()
+            .unwrap();
+        assert!(bad_help.use_stderr());
+
+        // Valid command and parameter parsing, including file:// parameters.
+        let dir = tempfile::tempdir().unwrap();
+        let note_file = dir.path().join("note.txt");
+        std::fs::write(&note_file, "  check staging first \n").unwrap();
+        let novnc_path_file = dir.path().join("novnc-path.txt");
+        std::fs::write(&novnc_path_file, "/custom/novnc\n").unwrap();
+
+        let cli = parse_cli_from([
+            "sellaite",
+            "--output",
+            "table",
+            "--debug",
+            "desktop",
+            "create-note",
+            "--desktop-id",
+            "Ab12Cd",
+            "--text",
+            &format!("file://{}", note_file.display()),
+        ])
+        .unwrap();
+        assert_eq!(cli.output, Output::Table);
+        assert!(cli.debug);
+        match cli.command {
+            Command::Desktop {
+                command: DesktopCommand::CreateNote { desktop_id, text },
+            } => {
+                assert_eq!(desktop_id, "Ab12Cd");
+                assert_eq!(text, "check staging first");
+            }
+            _ => panic!("unexpected command variant"),
+        }
+
+        let dash = parse_cli_from([
+            "sellaite",
+            "dashboard",
+            "start-dashboard",
+            "--address",
+            "[::1]:8730",
+            "--novnc-dir",
+            &format!("file://{}", novnc_path_file.display()),
+            "--public-origins",
+            "https://Box.Example.ts.net:443/",
+            "--allowed-logins",
+            "owner@example.com",
+            "--no-token",
+        ])
+        .unwrap();
+        match dash.command {
+            Command::Dashboard {
+                command:
+                    DashboardCommand::StartDashboard {
+                        address,
+                        novnc_dir,
+                        public_origins,
+                        allowed_logins,
+                        token_file,
+                        no_token,
+                    },
+            } => {
+                assert_eq!(address, "[::1]:8730".parse().unwrap());
+                assert_eq!(novnc_dir, std::path::PathBuf::from("/custom/novnc"));
+                assert_eq!(public_origins, vec!["https://box.example.ts.net"]);
+                assert_eq!(allowed_logins, Some(vec!["owner@example.com".to_string()]));
+                assert!(token_file.is_none());
+                assert!(no_token);
+            }
+            _ => panic!("unexpected command variant"),
+        }
+
+        // Validation errors report to stderr (maps to EXIT_USAGE = 252).
+        let long_note = "x".repeat(2001);
+        for invalid in [
+            vec![
+                "sellaite",
+                "desktop",
+                "create-note",
+                "--desktop-id",
+                "bad",
+                "--text",
+                "hi",
+            ],
+            vec![
+                "sellaite",
+                "desktop",
+                "create-note",
+                "--desktop-id",
+                "Ab12Cd",
+                "--text",
+                "   ",
+            ],
+            vec![
+                "sellaite",
+                "desktop",
+                "create-note",
+                "--desktop-id",
+                "Ab12Cd",
+                "--text",
+                &long_note,
+            ],
+            vec![
+                "sellaite",
+                "dashboard",
+                "start-dashboard",
+                "--address",
+                "0.0.0.0:8730",
+            ],
+            vec![
+                "sellaite",
+                "dashboard",
+                "start-dashboard",
+                "--public-origins",
+                "https://box.example.ts.net",
+            ],
+            vec![
+                "sellaite",
+                "dashboard",
+                "start-dashboard",
+                "--allowed-logins",
+                "   ",
+            ],
+            vec![
+                "sellaite",
+                "dashboard",
+                "start-dashboard",
+                "--no-token",
+                "--token-file",
+                "/tmp/tok",
+            ],
+        ] {
+            let err = parse_cli_from(invalid.clone())
+                .err()
+                .expect("expected CLI validation failure");
+            assert!(err.use_stderr(), "{invalid:?}");
+        }
     }
 }

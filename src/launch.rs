@@ -445,7 +445,7 @@ fn belongs_to_launch(owner: u32, target: &LaunchTarget) -> bool {
 }
 
 pub fn launch_running(target: &LaunchTarget) -> bool {
-    running(target.pid) || !marked_by(LAUNCH_MARKER, &target.token).is_empty()
+    running(target.pid) || (0..2).any(|_| !marked_by(LAUNCH_MARKER, &target.token).is_empty())
 }
 
 fn marked_by(key: &str, value: &str) -> Vec<u32> {

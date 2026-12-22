@@ -56,17 +56,28 @@ impl Sway {
     }
 }
 
-fn terminal(info: &Value, app_id: &str, log: &Path) -> Child {
-    Command::new("foot")
-        .args(["--app-id", app_id, "sh", "-c"])
-        .arg(format!("stty -icanon; exec cat > '{}'", log.display()))
-        .env("XDG_RUNTIME_DIR", info["XdgRuntimeDir"].as_str().unwrap())
-        .env("WAYLAND_DISPLAY", info["WaylandDisplay"].as_str().unwrap())
-        .env_remove("DISPLAY")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start foot")
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn terminal(info: &Value, app_id: &str, log: &Path) -> ChildGuard {
+    ChildGuard(
+        Command::new("foot")
+            .args(["--app-id", app_id, "sh", "-c"])
+            .arg(format!("stty -icanon; exec cat > '{}'", log.display()))
+            .env("XDG_RUNTIME_DIR", info["XdgRuntimeDir"].as_str().unwrap())
+            .env("WAYLAND_DISPLAY", info["WaylandDisplay"].as_str().unwrap())
+            .env_remove("DISPLAY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start foot"),
+    )
 }
 
 fn png_size(png: &[u8]) -> (u32, u32) {
@@ -78,9 +89,8 @@ fn png_size(png: &[u8]) -> (u32, u32) {
 
 #[test]
 fn agent_input_stays_on_the_agent_seat() {
-    let logs = std::env::temp_dir().join(format!("sellaite-test-{}", std::process::id()));
-    std::fs::create_dir_all(&logs).unwrap();
-    let (log_a, log_b) = (logs.join("a.log"), logs.join("b.log"));
+    let logs = tempfile::tempdir().unwrap();
+    let (log_a, log_b) = (logs.path().join("a.log"), logs.path().join("b.log"));
 
     let mut mcp = Mcp::spawn();
     let info =
@@ -91,9 +101,9 @@ fn agent_input_stays_on_the_agent_seat() {
         swaysock: PathBuf::from(info["Swaysock"].as_str().unwrap()),
     };
 
-    let mut term_b = terminal(&info, "termB", &log_b);
+    let _term_b = terminal(&info, "termB", &log_b);
     wait_for("termB", || sway.window("termB"));
-    let mut term_a = terminal(&info, "termA", &log_a);
+    let _term_a = terminal(&info, "termA", &log_a);
     wait_for("termA", || sway.window("termA"));
     wait_for("both shells", || {
         (log_a.exists() && log_b.exists()).then_some(())
@@ -196,11 +206,6 @@ fn agent_input_stays_on_the_agent_seat() {
         !runtime_dir.exists(),
         "the runtime directory was left behind"
     );
-    let _ = term_a.kill();
-    let _ = term_b.kill();
-    let _ = term_a.wait();
-    let _ = term_b.wait();
-    let _ = std::fs::remove_dir_all(&logs);
 }
 
 #[test]

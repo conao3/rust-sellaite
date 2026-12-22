@@ -155,12 +155,12 @@ pub fn parse_origin(text: &str) -> Result<String, String> {
     if host.is_empty() || host.trim_matches(['[', ']']).is_empty() {
         return Err(invalid());
     }
-    let after_host = rest.strip_prefix(host).ok_or_else(&invalid)?;
+    let after_host = rest.strip_prefix(host).ok_or_else(invalid)?;
     let lower_host = host.to_ascii_lowercase();
     if after_host.is_empty() {
         return Ok(format!("https://{lower_host}"));
     }
-    let port_str = after_host.strip_prefix(':').ok_or_else(&invalid)?;
+    let port_str = after_host.strip_prefix(':').ok_or_else(invalid)?;
     if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid());
     }
@@ -771,6 +771,9 @@ fn client_message(
     handshake: u8,
     extended_mouse_buttons: bool,
 ) -> Result<Option<(usize, bool)>, ()> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
     if handshake < 3 {
         return match handshake {
             0 if b"RFB 003.008\n".starts_with(&bytes[..bytes.len().min(12)]) => {
@@ -935,5 +938,156 @@ mod tests {
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn parses_and_classifies_rfb_client_messages() {
+        for handshake in 0..=4 {
+            assert_eq!(client_message(&[], handshake, false), Ok(None));
+            assert_eq!(client_message(&[], handshake, true), Ok(None));
+        }
+
+        // Handshake stage 0: RFB protocol version (12 bytes, non-input).
+        assert_eq!(client_message(b"RFB 003.", 0, false), Ok(Some((12, false))));
+        assert_eq!(
+            client_message(b"RFB 003.008\n\x01", 0, false),
+            Ok(Some((12, false)))
+        );
+        assert_eq!(client_message(b"RFB 003.007\n", 0, false), Err(()));
+        assert_eq!(client_message(b"HTTP/1.1", 0, false), Err(()));
+
+        // Handshake stages 1 and 2: security type None (1) and ClientInit shared flag (1).
+        for stage in [1, 2] {
+            assert_eq!(client_message(&[1], stage, false), Ok(Some((1, false))));
+            assert_eq!(client_message(&[0], stage, false), Err(()));
+            assert_eq!(client_message(&[2], stage, false), Err(()));
+        }
+
+        // SetPixelFormat (0): 20 bytes, non-input.
+        assert_eq!(client_message(&[0], 3, false), Ok(Some((20, false))));
+
+        // SetEncodings (2): 4 + 4 * count bytes, non-input.
+        assert_eq!(client_message(&[2, 0, 0], 3, false), Ok(None));
+        assert_eq!(
+            client_message(&[2, 0, 0, 0], 3, false),
+            Ok(Some((4, false)))
+        );
+        let mut encodings = vec![2, 0, 0, 2];
+        encodings.extend_from_slice(&0_i32.to_be_bytes());
+        encodings.extend_from_slice(&(-316_i32).to_be_bytes());
+        assert!(has_extended_mouse_buttons(&encodings));
+        assert!(!has_extended_mouse_buttons(&[2, 0, 0, 1, 0, 0, 0, 0]));
+        assert_eq!(client_message(&encodings, 3, false), Ok(Some((12, false))));
+
+        // FramebufferUpdateRequest (3) and EnableContinuousUpdates (150): 10 bytes, non-input.
+        assert_eq!(client_message(&[3], 3, false), Ok(Some((10, false))));
+        assert_eq!(client_message(&[150], 3, false), Ok(Some((10, false))));
+
+        // KeyEvent (4): 8 bytes, input.
+        assert_eq!(client_message(&[4], 3, false), Ok(Some((8, true))));
+
+        // PointerEvent (5): 6 bytes standard, 7 bytes when extended buttons negotiated & bit 7 set.
+        assert_eq!(client_message(&[5], 3, true), Ok(None));
+        assert_eq!(client_message(&[5, 0x01], 3, false), Ok(Some((6, true))));
+        assert_eq!(client_message(&[5, 0x80], 3, false), Ok(Some((6, true))));
+        assert_eq!(client_message(&[5, 0x01], 3, true), Ok(Some((6, true))));
+        assert_eq!(client_message(&[5, 0x80], 3, true), Ok(Some((7, true))));
+
+        // ClientCutText / Extended Clipboard (6): 8 + |len| bytes, capped at 1 MiB, input.
+        assert_eq!(client_message(&[6, 0, 0, 0, 0, 0, 0], 3, false), Ok(None));
+        let cut_text = |len: i32| {
+            let mut msg = vec![6, 0, 0, 0];
+            msg.extend_from_slice(&len.to_be_bytes());
+            msg
+        };
+        assert_eq!(client_message(&cut_text(0), 3, false), Ok(Some((8, true))));
+        assert_eq!(client_message(&cut_text(5), 3, false), Ok(Some((13, true))));
+        assert_eq!(
+            client_message(&cut_text(-12), 3, false),
+            Ok(Some((20, true)))
+        );
+        assert_eq!(
+            client_message(&cut_text(1 << 20), 3, false),
+            Ok(Some((8 + (1 << 20), true)))
+        );
+        assert_eq!(
+            client_message(&cut_text(-(1 << 20)), 3, false),
+            Ok(Some((8 + (1 << 20), true)))
+        );
+        assert_eq!(client_message(&cut_text((1 << 20) + 1), 3, false), Err(()));
+        assert_eq!(
+            client_message(&cut_text(-((1 << 20) + 1)), 3, false),
+            Err(())
+        );
+        assert_eq!(client_message(&cut_text(i32::MIN), 3, false), Err(()));
+
+        // ClientFence (248): 9 + len bytes (len <= 64), non-input.
+        assert_eq!(client_message(&[248; 8], 3, false), Ok(None));
+        let mut fence = [0_u8; 9];
+        fence[0] = 248;
+        assert_eq!(client_message(&fence, 3, false), Ok(Some((9, false))));
+        fence[8] = 64;
+        assert_eq!(client_message(&fence, 3, false), Ok(Some((73, false))));
+        fence[8] = 65;
+        assert_eq!(client_message(&fence, 3, false), Err(()));
+
+        // xvp (250): 4 bytes, input.
+        assert_eq!(client_message(&[250], 3, false), Ok(Some((4, true))));
+
+        // SetDesktopSize (251): 8 + 16 * screens bytes, input.
+        assert_eq!(client_message(&[251; 7], 3, false), Ok(None));
+        assert_eq!(
+            client_message(&[251, 0, 0, 0, 0, 0, 0, 0], 3, false),
+            Ok(Some((8, true)))
+        );
+        assert_eq!(
+            client_message(&[251, 0, 0, 0, 0, 0, 2, 0], 3, false),
+            Ok(Some((40, true)))
+        );
+
+        // QEMU extended key (255, submessage 0): 12 bytes, input.
+        assert_eq!(client_message(&[255], 3, false), Ok(None));
+        assert_eq!(client_message(&[255, 0], 3, false), Ok(Some((12, true))));
+        assert_eq!(client_message(&[255, 1], 3, false), Err(()));
+
+        // Unknown message types are rejected.
+        for unknown in [1_u8, 7, 42, 149, 200, 249, 252, 254] {
+            assert_eq!(
+                client_message(&[unknown, 0, 0, 0, 0, 0, 0, 0, 0], 3, false),
+                Err(()),
+                "tag {unknown} should fail"
+            );
+        }
+    }
+
+    #[test]
+    fn client_message_never_panics_on_arbitrary_bytes() {
+        fn next_u64(state: &mut u64) -> u64 {
+            *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = *state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        let mut seed = 0x5e11_a17e_2026_1223_u64;
+        let tags = [0_u8, 1, 2, 3, 4, 5, 6, 150, 248, 250, 251, 255];
+        let mut buf = [0_u8; 128];
+        for i in 0..4_000_usize {
+            let len = (next_u64(&mut seed) as usize) % (buf.len() + 1);
+            for slot in &mut buf[..len] {
+                *slot = next_u64(&mut seed) as u8;
+            }
+            if len > 0 && i % 2 == 0 {
+                buf[0] = tags[i % tags.len()];
+            }
+            for handshake in 0..=4 {
+                for extended in [false, true] {
+                    if let Ok(Some((size, _))) = client_message(&buf[..len], handshake, extended) {
+                        assert!(size > 0);
+                    }
+                }
+            }
+        }
     }
 }

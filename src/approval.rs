@@ -221,18 +221,25 @@ pub fn check(
         let _ = fs::remove_dir_all(&decision_dir);
         return Err(error);
     }
+    let timeout = approval_timeout(
+        std::env::var("SELLAITE_TEST_APPROVAL_TIMEOUT_MS")
+            .ok()
+            .as_deref(),
+    );
     let started = Instant::now();
     let result = loop {
         if let Err(cancelled) = ensure_not_paused(desktop.paused()) {
             break Err(cancelled);
         }
-        if started.elapsed() >= TIMEOUT {
+        if started.elapsed() >= timeout {
             break Err("approval timed out".into());
         }
         if let Ok(bytes) = fs::read(&response) {
             break serde_json::from_slice::<Decision>(&bytes).map_err(|e| e.to_string());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(
+            Duration::from_millis(100).min(timeout.saturating_sub(started.elapsed())),
+        );
     };
     let _ = fs::remove_file(path);
     let _ = fs::remove_dir_all(decision_dir);
@@ -255,13 +262,25 @@ pub fn check(
     Ok(Some(decision))
 }
 
+fn approval_timeout(override_ms: Option<&str>) -> Duration {
+    override_ms
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(TIMEOUT, Duration::from_millis)
+}
+
 fn allowed_domain(domain: &str) -> bool {
+    allowed_domain_in(
+        domain,
+        &std::env::var("SELLAITE_ALLOWED_DOMAINS").unwrap_or_default(),
+    )
+}
+
+fn allowed_domain_in(domain: &str, allowlist: &str) -> bool {
     !domain.is_empty()
         && domain
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-        && std::env::var("SELLAITE_ALLOWED_DOMAINS")
-            .unwrap_or_default()
+        && allowlist
             .split(',')
             .any(|entry| entry.trim().eq_ignore_ascii_case(domain))
 }
@@ -432,5 +451,109 @@ mod tests {
             atspi_library(Some("libatspi.so.0".into())),
             Some("libatspi.so.0".into())
         );
+    }
+
+    #[test]
+    fn approval_timeout_defaults_to_sixty_seconds_and_honors_test_override() {
+        assert_eq!(approval_timeout(None), Duration::from_secs(60));
+        assert_eq!(approval_timeout(Some("")), Duration::from_secs(60));
+        assert_eq!(approval_timeout(Some("invalid")), Duration::from_secs(60));
+        assert_eq!(approval_timeout(Some("-1")), Duration::from_secs(60));
+        assert_eq!(approval_timeout(Some("250")), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn allowed_domain_enforces_exact_ascii_hostnames() {
+        assert!(!allowed_domain_in("", ""));
+        assert!(!allowed_domain_in("", " , example.com , "));
+        assert!(!allowed_domain_in("example.com", ""));
+
+        let allowlist = " docs.example.com , API-2.Example-Site.org , localhost ";
+        for allowed in [
+            "docs.example.com",
+            "DOCS.EXAMPLE.COM",
+            "api-2.example-site.org",
+            "LOCALHOST",
+        ] {
+            assert!(
+                allowed_domain_in(allowed, allowlist),
+                "{allowed} should be allowed"
+            );
+        }
+
+        for rejected in [
+            "",
+            "example.com",
+            "sub.docs.example.com",
+            "docs.example.com.evil",
+            "docs.example.com ",
+            " docs.example.com",
+            ".docs.example.com",
+        ] {
+            assert!(
+                !allowed_domain_in(rejected, allowlist),
+                "{rejected:?} should be rejected"
+            );
+        }
+
+        // Characters outside ASCII alphanumeric, '-', and '.' are rejected even if listed.
+        let malformed_allowlist = "https://example.com,example.com:443,example.com/path,user@example.com,ex_ample.com,*.example.com,例.jp";
+        for malformed in malformed_allowlist.split(',') {
+            assert!(
+                !allowed_domain_in(malformed, malformed_allowlist),
+                "{malformed:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn risky_button_matches_button_roles_and_whole_action_words() {
+        for role in ["push button", "toggle button", "button"] {
+            for risky in [
+                "Send",
+                "SEND",
+                "Send email",
+                "Re-send",
+                "Click_to_submit",
+                "Submit!",
+                "Purchase (2 items)",
+                "Buy now",
+                "Pay $10.00",
+                "Proceed to Checkout",
+            ] {
+                assert!(
+                    risky_button(role, risky),
+                    "({role}, {risky:?}) should require approval"
+                );
+            }
+
+            for safe in [
+                "",
+                "Cancel",
+                "Save draft",
+                "Sender",
+                "Resend",
+                "Submitting",
+                "Purchased",
+                "Buyer",
+                "Buyout",
+                "Payment",
+                "Payload",
+                "Repay",
+                "Checkouts",
+            ] {
+                assert!(
+                    !risky_button(role, safe),
+                    "({role}, {safe:?}) should not match risky button words"
+                );
+            }
+        }
+
+        for non_button_role in ["", "text", "link", "check box", "menu item", "Push Button"] {
+            assert!(
+                !risky_button(non_button_role, "Send"),
+                "role {non_button_role:?} should not match"
+            );
+        }
     }
 }

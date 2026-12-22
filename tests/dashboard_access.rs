@@ -15,6 +15,7 @@ struct Dashboard {
     child: Child,
     address: String,
     token: String,
+    _novnc: tempfile::TempDir,
 }
 
 impl Dashboard {
@@ -23,10 +24,8 @@ impl Dashboard {
     }
 
     fn spawn_at(address: &str, extra: &[&str]) -> Self {
-        let mut child = dashboard_command(address)
-            .args(extra)
-            .spawn()
-            .expect("start the dashboard");
+        let (novnc, mut command) = dashboard_command(address);
+        let mut child = command.args(extra).spawn().expect("start the dashboard");
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
@@ -47,6 +46,7 @@ impl Dashboard {
             child,
             address: address.to_owned(),
             token: token.to_owned(),
+            _novnc: novnc,
         }
     }
 
@@ -70,16 +70,16 @@ impl Dashboard {
     }
 }
 
-fn dashboard_command(address: &str) -> Command {
-    let novnc = std::env::temp_dir().join(format!("sellaite-novnc-{}", std::process::id()));
-    fs::create_dir_all(novnc.join("core")).unwrap();
-    fs::write(novnc.join("core/rfb.js"), "").unwrap();
+fn dashboard_command(address: &str) -> (tempfile::TempDir, Command) {
+    let novnc = tempfile::tempdir().unwrap();
+    fs::create_dir_all(novnc.path().join("core")).unwrap();
+    fs::write(novnc.path().join("core/rfb.js"), "").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_sellaite"));
     command
         .args(["dashboard", "serve", "--address", address, "--novnc-dir"])
-        .arg(novnc)
+        .arg(novnc.path())
         .stdout(Stdio::piped());
-    command
+    (novnc, command)
 }
 
 impl Drop for Dashboard {
@@ -348,11 +348,8 @@ fn token_file_must_be_private() {
 
     for mode in [0o640, 0o604] {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-        let mut child = dashboard_command("127.0.0.1:0")
-            .args(args)
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let (_novnc, mut command) = dashboard_command("127.0.0.1:0");
+        let mut child = command.args(args).stderr(Stdio::piped()).spawn().unwrap();
         let mut startup = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut startup)

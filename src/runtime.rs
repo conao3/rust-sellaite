@@ -465,13 +465,16 @@ pub fn live_dir(id: &str) -> Option<PathBuf> {
 }
 
 fn process_alive(pid: u32, start_time: Option<u64>) -> bool {
+    process_alive_for_uid(pid, start_time, unsafe { libc::getuid() })
+}
+
+fn process_alive_for_uid(pid: u32, start_time: Option<u64>, uid: u32) -> bool {
     let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
     if raw_pid <= 0 || unsafe { libc::kill(raw_pid, 0) } != 0 {
         return false;
     }
-    let uid = unsafe { libc::getuid() };
     if !fs::symlink_metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == uid) {
         return false;
     }
@@ -645,21 +648,30 @@ mod tests {
     fn stale_detection_rejects_foreign_uid_and_mismatched_start_time() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
-        write_state(
-            dir,
-            &State {
-                pid: 1,
-                start_time: None,
-                width: 640,
-                height: 480,
-                wayland_display: Some("wayland-0".into()),
-            },
-        )
-        .unwrap();
-        assert!(!is_live(dir));
+        let uid = unsafe { libc::getuid() };
+        if fs::symlink_metadata("/proc/1").is_ok_and(|m| m.uid() != uid) {
+            write_state(
+                dir,
+                &State {
+                    pid: 1,
+                    start_time: None,
+                    width: 640,
+                    height: 480,
+                    wayland_display: Some("wayland-0".into()),
+                },
+            )
+            .unwrap();
+            assert!(!is_live(dir));
+        }
 
         let pid = std::process::id();
         let actual_start = launch::proc_stat(pid).unwrap().start_time;
+        assert!(process_alive_for_uid(pid, Some(actual_start), uid));
+        assert!(!process_alive_for_uid(
+            pid,
+            Some(actual_start),
+            uid.wrapping_add(1)
+        ));
         write_state(
             dir,
             &State {

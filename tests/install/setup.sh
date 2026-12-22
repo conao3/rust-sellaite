@@ -32,7 +32,7 @@ esac
 useradd --create-home smoke
 runuser -u smoke -- bash -euc '
     cd "$HOME"
-    CARGO_TARGET_DIR="$HOME/target" LEANFRAN_OFFLINE=1 cargo install --locked --path /src
+    CARGO_TARGET_DIR="$HOME/target" cargo install --locked --path /src
     export PATH="$HOME/.cargo/bin:$PATH"
     export SELLAITE_ATSPI_LIBRARY=libatspi.so.0
     timeout 60s dbus-run-session -- python3 /src/tests/install/smoke.py

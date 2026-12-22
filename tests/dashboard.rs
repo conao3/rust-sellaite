@@ -251,7 +251,15 @@ fn pointer_event(vnc: &mut UnixStream, x: u16, y: u16) {
     vnc.write_all(&message).unwrap();
 }
 
-fn fake_runtime_dir(name: &str, state: Option<Value>, age: Duration) -> PathBuf {
+struct TempPathGuard(PathBuf);
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fake_runtime_dir(name: &str, state: Option<Value>, age: Duration) -> TempPathGuard {
     let dir = PathBuf::from("/tmp").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("sway.config"), "").unwrap();
@@ -262,7 +270,7 @@ fn fake_runtime_dir(name: &str, state: Option<Value>, age: Duration) -> PathBuf 
         .unwrap()
         .set_modified(SystemTime::now() - age)
         .unwrap();
-    dir
+    TempPathGuard(dir)
 }
 
 fn dead_pid() -> u32 {
@@ -294,18 +302,18 @@ fn the_user_seat_pauses_the_agent_and_the_dashboard_resumes_it() {
     );
 
     let mut mcp = Mcp::spawn();
-    assert!(!dead.exists(), "the runtime dir of a dead run was kept");
+    assert!(!dead.0.exists(), "the runtime dir of a dead run was kept");
     assert!(
-        !legacy.exists(),
+        !legacy.0.exists(),
         "an old runtime dir with no live sway was kept"
     );
     assert!(
-        starting.exists(),
+        starting.0.exists(),
         "a runtime dir that is still starting was removed"
     );
-    assert!(live.exists(), "the runtime dir of a live run was removed");
-    std::fs::remove_dir_all(&starting).unwrap();
-    std::fs::remove_dir_all(&live).unwrap();
+    assert!(live.0.exists(), "the runtime dir of a live run was removed");
+    drop(starting);
+    drop(live);
 
     let info = mcp.call("start_desktop", json!({"width": 800, "height": 600}))["structuredContent"]
         .clone();
@@ -775,10 +783,11 @@ fn a_note_reaches_the_next_tool_call_of_its_desktop_once() {
     let (code, desktop) = create_note(&id, "from the CLI");
     assert_eq!(code, 0);
     assert_eq!(desktop["PendingNotes"], 1, "{desktop}");
-    let file = std::env::temp_dir().join(format!("sellaite-note-{}", std::process::id()));
+    let note_dir = tempfile::tempdir().unwrap();
+    let file = note_dir.path().join("note.txt");
     std::fs::write(&file, "from a file\n").unwrap();
     assert_eq!(create_note(&id, &format!("file://{}", file.display())).0, 0);
-    std::fs::remove_file(&file).unwrap();
+    drop(note_dir);
     let (status, result) = dashboard.note(&id, &dashboard.origin(), "from the dashboard");
     assert_eq!(status, 200, "{result}");
     assert_eq!(result["data"]["createNote"]["PendingNotes"], 3, "{result}");
@@ -1080,6 +1089,39 @@ fn risky_input_waits_for_the_matching_dashboard_decision() {
         );
         assert!(dashboard.desktop(id).unwrap()["PendingApproval"].is_null());
     }
+
+    // Pressing Stop while an approval is pending cancels it immediately and cleans up pending files.
+    std::fs::write(&target, element.to_string()).unwrap();
+    let request = mcp.send_request(
+        "tools/call",
+        json!({"name": "click", "arguments": {"x": 42, "y": 50, "intent": "send"}}),
+    );
+    let pending = wait_for("approval before Stop", || {
+        let approval = dashboard.desktop(id)?["PendingApproval"].clone();
+        approval.is_object().then_some(approval)
+    });
+    let cancelled_id = pending["Id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        dashboard.control("pauseDesktop", id, &origin).1["data"]["pauseDesktop"]["id"],
+        id
+    );
+    let cancelled = mcp.read_result(request);
+    assert!(is_error(&cancelled), "{cancelled}");
+    assert_eq!(
+        cancelled["content"][0]["text"],
+        "approval cancelled: the user pressed Stop in the dashboard"
+    );
+    assert!(dashboard.desktop(id).unwrap()["PendingApproval"].is_null());
+    let (_, late) = dashboard.decide(id, &cancelled_id, &origin, &json!({"Action": "approve"}));
+    assert!(late["errors"].is_array(), "{late}");
+    assert_eq!(
+        dashboard.control("resumeDesktop", id, &origin).1["data"]["resumeDesktop"]["id"],
+        id
+    );
+    wait_for("the desktop to resume after approval cancellation", || {
+        dashboard.desktop(id).filter(|d| d["Paused"] == false)
+    });
+
     mcp.call("stop_desktop", json!({}));
 }
 
@@ -1339,5 +1381,71 @@ fn takeover_excludes_other_dashboards_and_recovers_after_crash_or_sigterm() {
             .any(|note| note.contains("Take a screenshot")),
         "{shot}"
     );
+    mcp.call("stop_desktop", json!({}));
+}
+
+#[test]
+fn approval_times_out_and_cleans_up_pending_state() {
+    let fixture = tempfile::tempdir().unwrap();
+    let probe = fixture.path().join("timeout");
+    std::fs::write(&probe, "#!/bin/sh\ncat \"$APPROVAL_TEST_TARGET\"\n").unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!(
+        "{}:{}",
+        fixture.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let target = fixture.path().join("target.json");
+    let element = json!({
+        "Role": "push button", "Name": "Send",
+        "Bounds": {"X": 40, "Y": 40, "Width": 100, "Height": 100},
+    });
+    std::fs::write(&target, element.to_string()).unwrap();
+
+    let mut mcp = Mcp::spawn_with_env([
+        ("PATH", path.as_str()),
+        ("APPROVAL_TEST_TARGET", target.to_str().unwrap()),
+        ("SELLAITE_ATSPI_LIBRARY", "fixture"),
+        ("SELLAITE_TEST_APPROVAL_TIMEOUT_MS", "500"),
+    ]);
+    let desktop = mcp.call("start_desktop", json!({}));
+    let id = desktop["structuredContent"]["Id"].as_str().unwrap();
+    let runtime_dir = PathBuf::from(
+        desktop["structuredContent"]["XdgRuntimeDir"]
+            .as_str()
+            .unwrap(),
+    );
+    let dashboard = Dashboard::spawn();
+    mcp.call(
+        "launch",
+        json!({
+            "argv": ["foot", "--title=Timeout fixture", "sh", "-c", "printf '\\033[?25l'; exec sleep 60"],
+            "wait_for_window": true,
+        }),
+    );
+    mcp.call("wait_for_stable_screen", json!({}));
+
+    let timed_out = mcp.request(
+        "tools/call",
+        json!({"name": "click", "arguments": {"x": 42, "y": 50, "intent": "send"}}),
+    );
+    assert!(is_error(&timed_out), "{timed_out}");
+    assert_eq!(timed_out["content"][0]["text"], "approval timed out");
+    assert!(dashboard.desktop(id).unwrap()["PendingApproval"].is_null());
+    assert!(!runtime_dir.join("approval.json").exists());
+    let leftover_dirs = std::fs::read_dir(&runtime_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("approval-"))
+        });
+    assert!(
+        !leftover_dirs,
+        "approval decision directory remained after timeout"
+    );
+
     mcp.call("stop_desktop", json!({}));
 }
