@@ -1,0 +1,44 @@
+{
+  "format": "leanfran-manifest",
+  "version": 1,
+  "languages": {
+    "rust": {
+      "compiler": "8/4.35.0",
+      "require": [],
+      "inputs": "",
+      "blocks": [
+        {
+          "name": "sellaite::chord::model",
+          "source": "src/chord.rs",
+          "hash": "8c33aa118d902601380d0b64b4e6b6eeae361ef599cab47fb0dbcef56c122fe0",
+          "files": [".leanfran/rust/cache/8c33aa118d902601380d0b64b4e6b6eeae361ef599cab47fb0dbcef56c122fe0.rs"]
+        },
+        {
+          "name": "sellaite::geometry::model",
+          "source": "src/geometry.rs",
+          "hash": "99f003fe2000294a389fb2cb3eb3cbd895cf88d62f4449c7d4d2746546843d44",
+          "files": [".leanfran/rust/cache/99f003fe2000294a389fb2cb3eb3cbd895cf88d62f4449c7d4d2746546843d44.rs"]
+        },
+        {
+          "name": "sellaite::keymap::model",
+          "source": "src/keymap.rs",
+          "hash": "23fec15b30f84cbcd29ef7661060070f4d114db60d9e6c08d9725b407962b47c",
+          "files": [".leanfran/rust/cache/23fec15b30f84cbcd29ef7661060070f4d114db60d9e6c08d9725b407962b47c.rs"]
+        },
+        {
+          "name": "sellaite::pause::model",
+          "source": "src/pause.rs",
+          "hash": "eef96236d1bcb606e16e9c76704428e7e53710b5517db850f72f4a4da48c15b0",
+          "files": [".leanfran/rust/cache/eef96236d1bcb606e16e9c76704428e7e53710b5517db850f72f4a4da48c15b0.rs"]
+        },
+        {
+          "name": "sellaite::policy::model",
+          "source": "src/policy.rs",
+          "hash": "dbdd1e6fee0d0bbc445c7b194dc61ab361cb57ba020ed4237d55007a36f19012",
+          "files": [".leanfran/rust/cache/dbdd1e6fee0d0bbc445c7b194dc61ab361cb57ba020ed4237d55007a36f19012.rs"]
+        }
+      ],
+      "files": []
+    }
+  }
+}

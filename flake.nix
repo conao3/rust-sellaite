@@ -29,6 +29,7 @@
         { pkgs, system, ... }:
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
+          cargoLeanfran = inputs.leanfran.packages.${system}.cargo-leanfran;
           desktopTools = [
             pkgs.sway-unwrapped
             pkgs.grim
@@ -59,6 +60,7 @@
               pkgs.lean4
               pkgs.gnumake
               leanfran
+              cargoLeanfran
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
               desktopTools
@@ -79,7 +81,6 @@
               src = ./.;
               cargoLock.lockFile = ./Cargo.lock;
               nativeBuildInputs = [ pkgs.makeWrapper ];
-              LEANFRAN_OFFLINE = "1";
               nativeCheckInputs = desktopTools ++ [
                 pkgs.foot
                 pkgs.xterm

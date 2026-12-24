@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -5,13 +6,79 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::desktop::{AGENT_SEAT, Desktop};
+use crate::call::Call;
+use crate::desktop::{AGENT_SEAT, Desktop, check_text};
+use crate::diagnostics::debug;
+use crate::error::{Code, ToolError};
+use crate::geometry::{self, Region};
 use crate::launch::{seat_focus, swaymsg};
+use crate::policy::{
+    self, Action, Element as Traits, Intent, OnFailure, Probe, Reason, Verdict, decide_policy,
+};
 
 const PENDING: &str = "approval.json";
-const TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 
-#[derive(Deserialize, PartialEq)]
+// How far around the target the screen has to stay the same until the input
+// is sent: the outline and shadow of an element, and a drag point whose
+// element is unknown.
+const ELEMENT_MARGIN: u32 = 8;
+const POINT_MARGIN: u32 = 16;
+
+/// How the MCP server asks for approvals.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub timeout: Duration,
+    pub on_failure: OnFailure,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_millis(DEFAULT_TIMEOUT_MS),
+            on_failure: OnFailure::Allow,
+        }
+    }
+}
+
+/// Whether sellaite can look up approval targets through AT-SPI2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Targets {
+    Disabled,
+    Available,
+    Unavailable,
+}
+
+/// The input of one tool call, as the approval policy and the dashboard see it.
+pub struct Request<'a> {
+    pub tool: &'static str,
+    pub intent: Intent,
+    pub domain: Option<&'a str>,
+    pub action: Action,
+    /// Where the pointer presses, or nothing for the keyboard focus.
+    pub point: Option<(u32, u32)>,
+    /// Where a drag releases the button.
+    pub release: Option<(u32, u32)>,
+    pub keys: Option<&'a str>,
+}
+
+impl Request<'_> {
+    /// The points whose elements decide, the most important one first. A drag
+    /// acts on the element under its release point, and may act on the one it
+    /// presses.
+    fn points(&self) -> Vec<Option<(u32, u32)>> {
+        match self.release {
+            Some(release) => vec![Some(release), self.point],
+            None => vec![self.point],
+        }
+    }
+
+    fn acts(&self) -> bool {
+        self.action.enters_text || self.action.activates || self.action.submits
+    }
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 struct Element {
     role: String,
@@ -19,13 +86,49 @@ struct Element {
     bounds: Option<Value>,
 }
 
-#[derive(PartialEq)]
+impl Element {
+    fn traits(&self) -> Traits {
+        Traits {
+            password_field: self.role == "password text",
+            text_field: matches!(self.role.as_str(), "text" | "entry" | "password text"),
+            sensitive_button: risky_button(&self.role, &self.name),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
 struct Target {
     window: Window,
     element: Element,
 }
 
-#[derive(Deserialize, PartialEq)]
+impl Target {
+    fn window_only(window: Window) -> Self {
+        Self {
+            window,
+            element: Element::default(),
+        }
+    }
+
+    fn is_window_only(&self) -> bool {
+        self.element == Element::default()
+    }
+}
+
+/// What an accessibility lookup found.
+enum Lookup {
+    /// AT-SPI2 is off, or it names no single element there.
+    Nothing,
+    Found(Target),
+    /// The lookup itself failed, so the element is unknown. The window is
+    /// known unless it changed in the meantime.
+    Failed {
+        detail: String,
+        window: Option<Window>,
+    },
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
 struct Window {
     id: u64,
     pid: u32,
@@ -35,7 +138,7 @@ struct Window {
     rect: Value,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct WindowProperties {
     class: Option<String>,
 }
@@ -118,9 +221,12 @@ impl<'de> Deserialize<'de> for Decision {
     }
 }
 
-fn ensure_not_paused(paused: Option<String>) -> Result<(), String> {
+fn ensure_not_paused(paused: Option<String>) -> Result<(), ToolError> {
     match paused {
-        Some(reason) => Err(format!("approval cancelled: {reason}")),
+        Some(reason) => Err(ToolError::new(
+            Code::ApprovalCancelled,
+            format!("approval cancelled: {reason}"),
+        )),
         None => Ok(()),
     }
 }
@@ -129,25 +235,33 @@ pub fn pending(dir: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(dir.join(PENDING)).ok()?).ok()
 }
 
-pub fn decide(dir: &Path, id: &str, decision: &Decision) -> Result<(), String> {
+pub fn decide(dir: &Path, id: &str, decision: &Decision) -> Result<(), ToolError> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("invalid approval Id".into());
+        return Err(ToolError::invalid("invalid approval Id"));
     }
+    let not_pending = || {
+        ToolError::new(
+            Code::ApprovalNotPending,
+            "approval request is no longer pending",
+        )
+    };
     let request = pending(dir)
         .filter(|request| request["Id"].as_str() == Some(id))
-        .ok_or("approval request is no longer pending")?;
+        .ok_or_else(not_pending)?;
     match decision {
         Decision::Approve | Decision::Reject => {}
-        Decision::EditType { text }
-            if request["Tool"] == "type"
-                && text.chars().count() <= crate::desktop::MAX_TYPE_CHARS => {}
+        Decision::EditType { text } if request["Tool"] == "type" => {
+            check_text(text).map_err(ToolError::invalid)?;
+        }
         Decision::EditClick { x, y } if request["Tool"] == "click" => {
             let state = crate::runtime::read_state(dir).ok_or("desktop unavailable")?;
-            if *x >= state.width || *y >= state.height {
-                return Err("edited coordinates are outside the desktop".into());
+            if !geometry::inside((state.width, state.height), (*x, *y)) {
+                return Err(ToolError::invalid(
+                    "edited coordinates are outside the desktop",
+                ));
             }
         }
-        _ => return Err("invalid approval decision".into()),
+        _ => return Err(ToolError::invalid("invalid approval decision")),
     }
     let encoded = serde_json::to_vec(decision).map_err(|e| e.to_string())?;
     let decision_dir = dir.join(format!("approval-{id}"));
@@ -157,42 +271,143 @@ pub fn decide(dir: &Path, id: &str, decision: &Decision) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .open(&lock)
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| not_pending())?;
     let result = crate::runtime::write_atomically(&decision_dir.join("decision"), &encoded);
     if result.is_err() {
         let _ = fs::remove_file(lock);
     }
-    result
+    Ok(result?)
+}
+
+/// A point the input presses, or nothing for the keyboard focus, and its target.
+type Checked = (Option<(u32, u32)>, Option<Target>);
+
+/// The parts of the screen that must not change before the input is sent.
+fn watched_regions(size: (u32, u32), targets: &[Checked]) -> Vec<Region> {
+    let rect = |value: &Value, keys: [&str; 4], margin| {
+        let [x, y, width, height] = keys.map(|key| value[key].as_i64());
+        let length = |value: Option<i64>| u32::try_from(value?).ok();
+        Region::around(size, margin, (x?, y?), (length(width)?, length(height)?))
+    };
+    targets
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (point, target))| {
+            let bounds = target.as_ref().and_then(|t| t.element.bounds.as_ref());
+            if let Some(bounds) = bounds {
+                return rect(bounds, ["X", "Y", "Width", "Height"], ELEMENT_MARGIN);
+            }
+            match (index, target, point) {
+                (0, Some(target), _) => rect(&target.window.rect, ["x", "y", "width", "height"], 0),
+                (_, _, Some((x, y))) => {
+                    Region::around(size, POINT_MARGIN, (i64::from(*x), i64::from(*y)), (1, 1))
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 pub fn check(
     desktop: &Desktop,
-    tool: &str,
-    args: &Value,
-    point: Option<(u32, u32)>,
-) -> Result<Option<Decision>, String> {
-    let intent = crate::mcp::optional_str(args, "intent")?.unwrap_or("ordinary");
-    let domain = crate::mcp::optional_str(args, "domain")?.unwrap_or("");
-    let target = accessibility(desktop, point)?;
-    let (role, name) = target
-        .as_ref()
-        .map(|target| (target.element.role.as_str(), target.element.name.as_str()))
-        .unwrap_or_default();
-    let reason = match intent {
-        "send" | "submit" | "purchase" | "password" => intent,
-        "navigate" if !allowed_domain(domain) => "navigation outside the allow list",
-        "ordinary" | "navigate" if role == "password text" && tool == "type" => "password field",
-        "ordinary" | "navigate" if tool == "click" && risky_button(role, name) => {
-            "sensitive button"
-        }
-        "ordinary" | "navigate" => return Ok(None),
-        _ => return Err("unknown action intent".into()),
+    options: &Options,
+    call: &mut Call,
+    request: &Request,
+) -> Result<Option<Decision>, ToolError> {
+    let domain = request.domain.unwrap_or_default();
+    let domain_allowed = allowed_domain(domain);
+    let verdict = |probe| {
+        decide_policy(
+            request.intent,
+            domain_allowed,
+            request.action.clone(),
+            options.on_failure,
+            probe,
+        )
     };
-    let target = target.filter(|target| target.element.bounds.is_some()).ok_or(
-        "approval requires a unique accessible target in a visible window; take a new screenshot",
-    )?;
+    // Without a declared intent, a key that enters nothing and activates
+    // nothing is allowed whatever has the focus.
+    if !request.acts()
+        && verdict(Probe::Found {
+            element: Element::default().traits(),
+        }) == Verdict::Allow
+    {
+        return Ok(None);
+    }
+    let mut reason = None;
+    let mut targets = Vec::new();
+    for point in request.points() {
+        let lookup = accessibility(desktop, point)?;
+        let probe = match &lookup {
+            Lookup::Nothing => Probe::Found {
+                element: Element::default().traits(),
+            },
+            Lookup::Found(target) => Probe::Found {
+                element: target.element.traits(),
+            },
+            Lookup::Failed { detail, .. } => {
+                debug(|| format!("approval: the accessibility lookup failed: {detail}"));
+                Probe::Failed
+            }
+        };
+        let target = match (verdict(probe), lookup) {
+            (Verdict::Refuse, Lookup::Failed { detail, .. }) => {
+                return Err(ToolError::new(
+                    Code::ProbeFailed,
+                    format!(
+                        "sellaite could not check the {} target through AT-SPI2: {detail}",
+                        request.tool
+                    ),
+                ));
+            }
+            (Verdict::Approve { reason: found }, lookup) => {
+                let target = match lookup {
+                    Lookup::Found(target) => Some(target),
+                    // The user approves by the window alone.
+                    Lookup::Failed {
+                        window: Some(window),
+                        ..
+                    } if options.on_failure == OnFailure::Approve => {
+                        Some(Target::window_only(window))
+                    }
+                    _ => None,
+                };
+                if reason.is_none() {
+                    reason = Some(found);
+                    targets.insert(0, (point, target));
+                    continue;
+                }
+                target
+            }
+            (_, Lookup::Found(target)) => Some(target),
+            _ => None,
+        };
+        targets.push((point, target));
+    }
+    let Some(reason) = reason else {
+        return Ok(None);
+    };
+    debug(|| {
+        format!(
+            "approval: {} needs a decision: {}",
+            request.tool,
+            policy::describe(reason)
+        )
+    });
+    let window_only = options.on_failure == OnFailure::Approve;
+    let target = targets[0]
+        .1
+        .as_ref()
+        .filter(|target| {
+            target.element.bounds.is_some() || (window_only && target.is_window_only())
+        })
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::TargetUnavailable,
+                "approval requires a unique accessible target in a visible window; take a new screenshot",
+            )
+        })?;
     let info = desktop.info();
-    let dir = &info.runtime_dir;
     let id = format!(
         "{}",
         std::time::SystemTime::now()
@@ -200,9 +415,10 @@ pub fn check(
             .map_err(|e| e.to_string())?
             .as_nanos()
     );
-    let request = json!({
-        "Id": id, "Tool": tool, "Reason": reason,
-        "Domain": if intent == "navigate" { Some(domain) } else { None },
+    let secret = matches!(reason, Reason::Password | Reason::PasswordField);
+    let pending = json!({
+        "Id": id, "Tool": request.tool, "Reason": policy::describe(reason),
+        "Domain": (request.intent == Intent::Navigate).then_some(domain),
         "Target": {
             "Application": target.window.application(),
             "Window": target.window.title(),
@@ -210,62 +426,105 @@ pub fn check(
             "Name": target.element.name,
         },
         "Bounds": target.element.bounds,
-        "X": point.map(|(x, _)| x), "Y": point.map(|(_, y)| y),
+        "X": request.point.map(|(x, _)| x), "Y": request.point.map(|(_, y)| y),
+        "ToX": request.release.map(|(x, _)| x), "ToY": request.release.map(|(_, y)| y),
+        "Keys": request.keys.filter(|_| !secret),
     });
-    let screen = desktop.screenshot()?;
+    let regions = watched_regions((info.width, info.height), &targets);
+    let screen = desktop.capture(None)?;
+    let decision = ask(desktop, options.timeout, call, &id, &pending)?;
+    debug(|| {
+        format!(
+            "approval: {}",
+            if decision == Decision::Reject {
+                "rejected"
+            } else {
+                "approved"
+            }
+        )
+    });
+    if decision == Decision::Reject {
+        return Err(ToolError::new(
+            Code::ApprovalRejected,
+            "the user rejected the action",
+        ));
+    }
+    ensure_not_paused(desktop.paused())?;
+    let now = desktop.capture(None)?;
+    if !regions.iter().all(|region| screen.same_in(&now, *region)) {
+        return Err(ToolError::new(
+            Code::TargetChanged,
+            "the screen around the target changed during approval; take a new screenshot",
+        ));
+    }
+    for (point, target) in targets {
+        let point = match (point, &decision) {
+            (Some(_), Decision::EditClick { x, y }) => Some((*x, *y)),
+            _ => point,
+        };
+        if !still_there(desktop, point, target.as_ref())? {
+            return Err(ToolError::new(
+                Code::TargetChanged,
+                "input target changed during approval; take a new screenshot",
+            ));
+        }
+    }
+    ensure_not_paused(desktop.paused())?;
+    call.check()?;
+    Ok(Some(decision))
+}
+
+fn still_there(
+    desktop: &Desktop,
+    point: Option<(u32, u32)>,
+    target: Option<&Target>,
+) -> Result<bool, ToolError> {
+    if let Some(target) = target.filter(|target| target.is_window_only()) {
+        let window = visible_window(&desktop.info().swaysock, point)?;
+        return Ok(window.as_ref() == Some(&target.window));
+    }
+    Ok(match accessibility(desktop, point)? {
+        Lookup::Found(now) => Some(&now) == target,
+        Lookup::Nothing | Lookup::Failed { .. } => target.is_none(),
+    })
+}
+
+/// Publishes the request for the dashboard and waits for its decision.
+fn ask(
+    desktop: &Desktop,
+    timeout: Duration,
+    call: &mut Call,
+    id: &str,
+    pending: &Value,
+) -> Result<Decision, ToolError> {
+    let dir = desktop.info().runtime_dir;
     let path = dir.join(PENDING);
     let decision_dir = dir.join(format!("approval-{id}"));
     let response = decision_dir.join("decision");
     fs::create_dir(&decision_dir).map_err(|e| e.to_string())?;
-    if let Err(error) = crate::runtime::write_atomically(&path, request.to_string().as_bytes()) {
+    if let Err(error) = crate::runtime::write_atomically(&path, pending.to_string().as_bytes()) {
         let _ = fs::remove_dir_all(&decision_dir);
-        return Err(error);
+        return Err(error.into());
     }
-    let timeout = approval_timeout(
-        std::env::var("SELLAITE_TEST_APPROVAL_TIMEOUT_MS")
-            .ok()
-            .as_deref(),
-    );
     let started = Instant::now();
     let result = loop {
-        if let Err(cancelled) = ensure_not_paused(desktop.paused()) {
+        if let Err(cancelled) = ensure_not_paused(desktop.paused()).and_then(|()| call.check()) {
             break Err(cancelled);
         }
         if started.elapsed() >= timeout {
-            break Err("approval timed out".into());
+            break Err(ToolError::new(Code::ApprovalTimedOut, "approval timed out"));
         }
         if let Ok(bytes) = fs::read(&response) {
-            break serde_json::from_slice::<Decision>(&bytes).map_err(|e| e.to_string());
+            break serde_json::from_slice::<Decision>(&bytes).map_err(|e| e.to_string().into());
         }
+        call.report("waiting for the user's approval", timeout);
         std::thread::sleep(
             Duration::from_millis(100).min(timeout.saturating_sub(started.elapsed())),
         );
     };
     let _ = fs::remove_file(path);
     let _ = fs::remove_dir_all(decision_dir);
-    let decision = result?;
-    if decision == Decision::Reject {
-        return Err("the user rejected the action".into());
-    }
-    ensure_not_paused(desktop.paused())?;
-    if desktop.screenshot()? != screen {
-        return Err("desktop changed during approval; take a new screenshot".into());
-    }
-    let approved_point = match (point, &decision) {
-        (Some(_), Decision::EditClick { x, y }) => Some((*x, *y)),
-        _ => point,
-    };
-    if accessibility(desktop, approved_point)? != Some(target) {
-        return Err("input target changed during approval; take a new screenshot".into());
-    }
-    ensure_not_paused(desktop.paused())?;
-    Ok(Some(decision))
-}
-
-fn approval_timeout(override_ms: Option<&str>) -> Duration {
-    override_ms
-        .and_then(|value| value.parse::<u64>().ok())
-        .map_or(TIMEOUT, Duration::from_millis)
+    result
 }
 
 fn allowed_domain(domain: &str) -> bool {
@@ -343,50 +602,83 @@ fn atspi_library(value: Option<std::ffi::OsString>) -> Option<std::ffi::OsString
     value.filter(|v| !v.is_empty())
 }
 
-fn accessibility(desktop: &Desktop, point: Option<(u32, u32)>) -> Result<Option<Target>, String> {
+/// Runs the AT-SPI2 probe, which gets 0.75 seconds.
+fn probe(library: &OsStr, args: &[&str]) -> Result<Result<Vec<u8>, String>, ToolError> {
+    let output = std::process::Command::new("timeout")
+        .args(["0.75s", "python3", "-c", include_str!("approval_target.py")])
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run timeout (package: coreutils): {e}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim_end();
+    match output.status.code() {
+        Some(0) => Ok(Ok(output.stdout)),
+        Some(126 | 127) => Err(format!(
+            "cannot run python3 (Ubuntu package: python3, Arch package: python): {stderr}"
+        )
+        .into()),
+        Some(78) => Err(format!(
+            "cannot load libatspi from SELLAITE_ATSPI_LIBRARY={}; install libatspi2.0-0t64 (Ubuntu) or at-spi2-core (Arch): {stderr}",
+            library.to_string_lossy()
+        )
+        .into()),
+        Some(124) => Ok(Err("the lookup timed out after 0.75 seconds".into())),
+        _ => Ok(Err(format!("the lookup failed with {}", output.status))),
+    }
+}
+
+pub fn targets() -> Targets {
     let Some(library) = atspi_library(std::env::var_os("SELLAITE_ATSPI_LIBRARY")) else {
-        return Ok(None);
+        return Targets::Disabled;
+    };
+    match probe(&library, &["--check"]) {
+        Ok(Ok(_)) => Targets::Available,
+        Ok(Err(detail)) => {
+            debug(|| format!("approval targets are unavailable: {detail}"));
+            Targets::Unavailable
+        }
+        Err(error) => {
+            debug(|| format!("approval targets are unavailable: {}", error.message));
+            Targets::Unavailable
+        }
+    }
+}
+
+fn accessibility(desktop: &Desktop, point: Option<(u32, u32)>) -> Result<Lookup, ToolError> {
+    let Some(library) = atspi_library(std::env::var_os("SELLAITE_ATSPI_LIBRARY")) else {
+        return Ok(Lookup::Nothing);
     };
     let info = desktop.info();
     let Some(window) = visible_window(&info.swaysock, point)? else {
-        return Ok(None);
+        return Ok(Lookup::Nothing);
     };
     let coords = point.map(|(x, y)| format!("{x},{y}")).unwrap_or_default();
-    let output = std::process::Command::new("timeout")
-        .args([
-            "0.75s",
-            "python3",
-            "-c",
-            include_str!("approval_target.py"),
+    let found = probe(
+        &library,
+        &[
             &info.id,
             &coords,
             &window.pid.to_string(),
             window.title(),
             &window.rect.to_string(),
-        ])
-        .output()
-        .map_err(|e| format!("cannot run timeout (package: coreutils): {e}"))?;
-    match output.status.code() {
-        Some(0) => {
-            let element: Option<Element> =
-                serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-            if element.is_some() && visible_window(&info.swaysock, point)?.as_ref() != Some(&window)
-            {
-                return Ok(None);
-            }
-            Ok(element.map(|element| Target { window, element }))
-        }
-        Some(126 | 127) => Err(format!(
-            "cannot run python3 (Ubuntu package: python3, Arch package: python): {}",
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        )),
-        Some(78) => Err(format!(
-            "cannot load libatspi from SELLAITE_ATSPI_LIBRARY={}; install libatspi2.0-0t64 (Ubuntu) or at-spi2-core (Arch): {}",
-            library.to_string_lossy(),
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        )),
-        _ => Ok(None),
+        ],
+    )?;
+    let failed = |detail: String, window| Ok(Lookup::Failed { detail, window });
+    let stdout = match found {
+        Ok(stdout) => stdout,
+        Err(detail) => return failed(detail, Some(window)),
+    };
+    let element: Option<Element> = match serde_json::from_slice(&stdout) {
+        Ok(element) => element,
+        Err(e) => return failed(format!("the lookup printed no target: {e}"), Some(window)),
+    };
+    let Some(element) = element else {
+        return Ok(Lookup::Nothing);
+    };
+    if visible_window(&info.swaysock, point)?.as_ref() != Some(&window) {
+        return failed("the window changed during the lookup".into(), None);
     }
+    Ok(Lookup::Found(Target { window, element }))
 }
 
 #[cfg(test)]
@@ -429,7 +721,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 decide(dir.path(), bad, &Decision::Approve),
-                Err("invalid approval Id".into())
+                Err(ToolError::invalid("invalid approval Id"))
             );
         }
     }
@@ -439,7 +731,10 @@ mod tests {
         assert_eq!(ensure_not_paused(None), Ok(()));
         assert_eq!(
             ensure_not_paused(Some("the user pressed Stop in the dashboard".into())),
-            Err("approval cancelled: the user pressed Stop in the dashboard".into())
+            Err(ToolError::new(
+                Code::ApprovalCancelled,
+                "approval cancelled: the user pressed Stop in the dashboard"
+            ))
         );
     }
 
@@ -454,12 +749,99 @@ mod tests {
     }
 
     #[test]
-    fn approval_timeout_defaults_to_sixty_seconds_and_honors_test_override() {
-        assert_eq!(approval_timeout(None), Duration::from_secs(60));
-        assert_eq!(approval_timeout(Some("")), Duration::from_secs(60));
-        assert_eq!(approval_timeout(Some("invalid")), Duration::from_secs(60));
-        assert_eq!(approval_timeout(Some("-1")), Duration::from_secs(60));
-        assert_eq!(approval_timeout(Some("250")), Duration::from_millis(250));
+    fn only_a_click_can_be_edited_to_a_point_and_only_type_to_typable_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::runtime::State {
+            pid: std::process::id(),
+            start_time: None,
+            width: 640,
+            height: 480,
+            wayland_display: None,
+        };
+        crate::runtime::write_state(dir.path(), &state).unwrap();
+        let text = |text: &str| Decision::EditType { text: text.into() };
+        let click = |x, y| Decision::EditClick { x, y };
+        for (tool, decision) in [
+            ("click", click(640, 0)),
+            ("click", click(0, 480)),
+            ("click", text("a")),
+            ("type", text("a\r\n")),
+            ("type", click(1, 1)),
+            ("key", text("a")),
+            ("key", click(1, 1)),
+            ("drag", click(1, 1)),
+        ] {
+            let request = json!({"Id": "7", "Tool": tool}).to_string();
+            fs::write(dir.path().join(PENDING), request).unwrap();
+            let error = decide(dir.path(), "7", &decision).unwrap_err();
+            assert_eq!(error.code, Code::InvalidArgument, "{tool}: {decision:?}");
+        }
+        let stale = decide(dir.path(), "8", &Decision::Approve).unwrap_err();
+        assert_eq!(stale.code, Code::ApprovalNotPending);
+    }
+
+    #[test]
+    fn roles_and_names_give_the_traits_of_an_element() {
+        let traits = |role: &str, name: &str| {
+            let element = Element {
+                role: role.into(),
+                name: name.into(),
+                bounds: None,
+            };
+            let traits = element.traits();
+            (
+                traits.password_field,
+                traits.text_field,
+                traits.sensitive_button,
+            )
+        };
+        assert_eq!(traits("password text", "Send"), (true, true, false));
+        assert_eq!(traits("text", ""), (false, true, false));
+        assert_eq!(traits("entry", ""), (false, true, false));
+        assert_eq!(traits("terminal", ""), (false, false, false));
+        assert_eq!(traits("push button", "Send"), (false, false, true));
+    }
+
+    #[test]
+    fn only_the_surroundings_of_the_targets_are_watched() {
+        let target = |bounds| Target {
+            window: Window {
+                id: 1,
+                pid: 1,
+                app_id: None,
+                window_properties: None,
+                name: None,
+                rect: json!({"x": 100, "y": 0, "width": 900, "height": 480}),
+            },
+            element: Element {
+                bounds,
+                ..Element::default()
+            },
+        };
+        let bounds = json!({"X": 40, "Y": 4, "Width": 100, "Height": 20});
+        let size = (640, 480);
+        let region = |x, y, width, height| Region::new(size, x, y, width, height).unwrap();
+        assert_eq!(
+            watched_regions(
+                size,
+                &[(Some((50, 10)), Some(target(Some(bounds.clone()))))]
+            ),
+            [region(32, 0, 116, 32)]
+        );
+        assert_eq!(
+            watched_regions(size, &[(None, Some(target(None)))]),
+            [region(100, 0, 540, 480)]
+        );
+        assert_eq!(
+            watched_regions(
+                size,
+                &[
+                    (Some((50, 10)), Some(target(Some(bounds)))),
+                    (Some((600, 470)), None),
+                ]
+            ),
+            [region(32, 0, 116, 32), region(584, 454, 33, 26)]
+        );
     }
 
     #[test]

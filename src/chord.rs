@@ -169,6 +169,8 @@ leanfran::lean! {
 
 pub use model::Modifier;
 
+use crate::policy::Action;
+
 #[derive(Debug, PartialEq)]
 pub enum Key {
     Char(char),
@@ -178,6 +180,34 @@ pub enum Key {
 pub struct Chord {
     pub mask: u32,
     pub key: Key,
+}
+
+impl Chord {
+    fn holds(&self, modifier: Modifier) -> bool {
+        self.mask & mask(vec![modifier]) != 0
+    }
+
+    /// What the approval policy has to know about the key.
+    pub fn action(&self) -> Action {
+        let shift = self.holds(Modifier::Shift);
+        let control = self.holds(Modifier::Control);
+        let logo = self.holds(Modifier::Logo);
+        let command = control || logo || self.holds(Modifier::Alt);
+        let pastes = match &self.key {
+            Key::Char(c) => control && c.eq_ignore_ascii_case(&'v'),
+            Key::Named(name) => shift && name == "Insert",
+        };
+        let types = matches!(self.key, Key::Char(c) if !c.is_control()) && !command;
+        Action {
+            enters_text: types || pastes,
+            activates: matches!(self.key, Key::Char('\n' | ' ')),
+            submits: self.key == Key::Char('\n') && (control || logo),
+        }
+    }
+}
+
+fn mask(modifiers: Vec<Modifier>) -> u32 {
+    u64::try_from(model::mask(modifiers)).expect("a mask below 2^7") as u32
 }
 
 fn modifier(name: &str) -> Option<Modifier> {
@@ -256,8 +286,10 @@ pub fn parse(text: &str) -> Result<Chord, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let name: String = key.iter().collect();
     let key = self::key(&name)?;
-    let mask = u64::try_from(model::mask(modifiers)).expect("a mask below 2^7") as u32;
-    Ok(Chord { mask, key })
+    Ok(Chord {
+        mask: mask(modifiers),
+        key,
+    })
 }
 
 #[cfg(test)]
@@ -275,6 +307,41 @@ mod tests {
         assert_eq!((chord.mask, chord.key), (0, Key::Char('\n')));
         assert_eq!(parse("ctrl+plus").unwrap().key, Key::Char('+'));
         assert_eq!(parse("F12").unwrap().key, Key::Named("F12".to_string()));
+    }
+
+    #[test]
+    fn keys_are_classified_for_the_approval_policy() {
+        for (keys, enters_text, activates, submits) in [
+            ("a", true, false, false),
+            ("shift+a", true, false, false),
+            ("space", true, true, false),
+            ("shift+space", true, true, false),
+            ("ctrl+space", false, true, false),
+            ("Return", false, true, false),
+            ("ctrl+Return", false, true, true),
+            ("super+Return", false, true, true),
+            ("alt+Return", false, true, false),
+            ("ctrl+v", true, false, false),
+            ("ctrl+shift+V", true, false, false),
+            ("shift+Insert", true, false, false),
+            ("Insert", false, false, false),
+            ("ctrl+l", false, false, false),
+            ("alt+v", false, false, false),
+            ("Tab", false, false, false),
+            ("Escape", false, false, false),
+            ("BackSpace", false, false, false),
+            ("F5", false, false, false),
+        ] {
+            assert_eq!(
+                parse(keys).unwrap().action(),
+                Action {
+                    enters_text,
+                    activates,
+                    submits
+                },
+                "{keys}"
+            );
+        }
     }
 
     #[test]

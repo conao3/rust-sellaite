@@ -8,12 +8,13 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::launch;
+use crate::pause::{self, Event, Pause};
 
 const PREFIX: &str = "sel.";
 
@@ -28,6 +29,8 @@ const USER_IDLE_FILE: &str = "user-idle";
 const AGENT_SEAT_ACTIVE_FILE: &str = "agent-seat-active";
 
 pub const TAKEOVER_REASON: &str = "the user took over the desktop";
+
+pub const TAKING_OVER_REASON: &str = "the user has taken over the desktop";
 
 pub const ORPHANED_TAKEOVER_REASON: &str = "the dashboard restarted during takeover";
 
@@ -132,7 +135,57 @@ struct TakeoverOwner {
     connection: String,
 }
 
+pub const ROOT_VARIABLE: &str = "SELLAITE_RUNTIME_ROOT";
+
+// sway's IPC socket and wlroots' Wayland socket below `<root>/sel.<Id>/` have
+// to fit in the 108 bytes of a Unix socket address.
+const MAX_ROOT_BYTES: usize = 60;
+
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Uses `SELLAITE_RUNTIME_ROOT` in place of `/tmp` for this process.
+pub fn init_root() -> Result<(), String> {
+    if let Some(value) = std::env::var_os(ROOT_VARIABLE).filter(|value| !value.is_empty()) {
+        let root = PathBuf::from(value);
+        check_root(&root, unsafe { libc::getuid() }).map_err(|error| {
+            format!(
+                "{ROOT_VARIABLE}={} cannot hold the runtime directories: {error}",
+                root.display()
+            )
+        })?;
+        let _ = ROOT.set(root);
+    }
+    Ok(())
+}
+
+fn check_root(root: &Path, uid: u32) -> Result<(), String> {
+    if !root.is_absolute() {
+        return Err("it must be an absolute path".into());
+    }
+    let bytes = root.as_os_str().len();
+    if bytes > MAX_ROOT_BYTES {
+        return Err(format!(
+            "it has {bytes} bytes; at most {MAX_ROOT_BYTES} fit in a socket path"
+        ));
+    }
+    let metadata = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+    if !metadata.is_dir() {
+        return Err("it must be a directory and not a symbolic link".into());
+    }
+    if metadata.uid() != uid {
+        return Err("it must belong to the current user".into());
+    }
+    let mode = metadata.mode() & 0o7777;
+    if mode != 0o700 {
+        return Err(format!("its mode is {mode:04o}; it must be 0700"));
+    }
+    Ok(())
+}
+
 pub fn temp_root() -> PathBuf {
+    if let Some(root) = ROOT.get() {
+        return root.clone();
+    }
     let tmp = Path::new("/tmp");
     if tmp.is_dir() {
         tmp.to_path_buf()
@@ -198,33 +251,124 @@ fn lock_pause(dir: &Path) -> Result<fs::File, String> {
     Ok(lock)
 }
 
-pub fn pause(dir: &Path, reason: &str) -> Result<(), String> {
-    let _lock = lock_pause(dir)?;
-    write_pause(dir, reason)
+/// The contents of the `paused` file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct PauseRecord {
+    reason: String,
+    resume_pending: bool,
 }
 
-fn write_pause(dir: &Path, reason: &str) -> Result<(), String> {
-    write_atomically(&dir.join(PAUSED_FILE), reason.as_bytes())
+/// Only a missing file means that the agent runs. A file that cannot be read
+/// or parsed keeps the agent paused.
+fn read_pause(dir: &Path) -> Option<PauseRecord> {
+    let bytes = match fs::read(dir.join(PAUSED_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            return Some(PauseRecord {
+                reason: format!("the pause state is unreadable: {e}"),
+                resume_pending: false,
+            });
+        }
+    };
+    Some(
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| PauseRecord {
+            reason: String::from_utf8_lossy(&bytes).trim().to_owned(),
+            resume_pending: false,
+        }),
+    )
+}
+
+fn write_pause(dir: &Path, reason: &str, resume_pending: bool) -> Result<(), String> {
+    let record = PauseRecord {
+        reason: reason.to_owned(),
+        resume_pending,
+    };
+    let json = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+    write_atomically(&dir.join(PAUSED_FILE), &json)
+}
+
+fn remove_flag(dir: &Path, name: &str) -> Result<(), String> {
+    match fs::remove_file(dir.join(name)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("cannot remove {name}: {e}")),
+        _ => Ok(()),
+    }
+}
+
+fn write_flag(dir: &Path, name: &str, contents: &[u8]) -> Result<(), String> {
+    fs::write(dir.join(name), contents).map_err(|e| format!("cannot write {name}: {e}"))
+}
+
+fn pause_state(dir: &Path) -> pause::State {
+    let agent_seat = fs::read(dir.join(AGENT_SEAT_ACTIVE_FILE));
+    pause::State {
+        takeover: taking_over(dir),
+        pause: match read_pause(dir) {
+            None => Pause::Running,
+            Some(record) if record.resume_pending => Pause::Resuming,
+            Some(_) => Pause::Paused,
+        },
+        user_active: !dir.join(USER_IDLE_FILE).exists(),
+        agent_active: agent_seat.is_ok(),
+        agent_used: agent_seat.is_ok_and(|bytes| bytes == b"1"),
+    }
+}
+
+/// Runs one step of the state machine on the files in `dir`. The caller holds
+/// the pause lock, and creates the takeover file itself because that file
+/// names its owner. Files that block the agent are written first and removed
+/// last, so a concurrent reader never sees the agent running in between.
+fn transition(dir: &Path, event: Event, reason: &str) -> Result<(), String> {
+    let before = pause_state(dir);
+    let after = pause::step(before.clone(), event);
+    let running = pause::State {
+        pause: Pause::Running,
+        ..before.clone()
+    };
+    if after.pause == Pause::Resuming {
+        write_pause(dir, RESUME_PENDING_REASON, true)?;
+    } else if pause::step(running, event).pause == Pause::Paused {
+        write_pause(dir, reason, false)?;
+    }
+    if after.user_active {
+        remove_flag(dir, USER_IDLE_FILE)?;
+    } else if before.user_active {
+        write_flag(dir, USER_IDLE_FILE, b"")?;
+    }
+    if !after.agent_active {
+        remove_flag(dir, AGENT_SEAT_ACTIVE_FILE)?;
+    } else if !before.agent_active || after.agent_used != before.agent_used {
+        let used: &[u8] = if after.agent_used { b"1" } else { b"" };
+        write_flag(dir, AGENT_SEAT_ACTIVE_FILE, used)?;
+    }
+    if before.takeover && !after.takeover {
+        remove_flag(dir, TAKEOVER_FILE)?;
+    }
+    if after.pause == Pause::Running && before.pause != Pause::Running {
+        remove_flag(dir, PAUSED_FILE)?;
+    }
+    Ok(())
+}
+
+pub fn pause(dir: &Path, reason: &str) -> Result<(), String> {
+    seat_event(dir, Event::Stop, reason)
+}
+
+/// Records what a seat did, with the reason to show when it pauses the agent.
+pub fn seat_event(dir: &Path, event: Event, reason: &str) -> Result<(), String> {
+    let _lock = lock_pause(dir)?;
+    transition(dir, event, reason)
 }
 
 pub fn resume(dir: &Path) -> Result<(), String> {
     let _lock = lock_pause(dir)?;
-    request_resume(dir)
-}
-
-fn request_resume(dir: &Path) -> Result<(), String> {
-    if user_idle(dir) {
-        clear_pause(dir)
-    } else {
-        write_pause(dir, RESUME_PENDING_REASON)
+    if taking_over(dir) {
+        return Err(format!(
+            "{TAKING_OVER_REASON}; Give back in the dashboard resumes the agent"
+        ));
     }
-}
-
-fn clear_pause(dir: &Path) -> Result<(), String> {
-    match fs::remove_file(dir.join(PAUSED_FILE)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot resume: {e}")),
-        _ => Ok(()),
-    }
+    transition(dir, Event::Resume, RESUME_PENDING_REASON)
 }
 
 pub fn taking_over(dir: &Path) -> bool {
@@ -243,13 +387,7 @@ fn clear_orphaned_takeover_locked(dir: &Path) -> Result<bool, String> {
     if !path.exists() || takeover_owner_alive(&path) {
         return Ok(false);
     }
-    write_pause(dir, ORPHANED_TAKEOVER_REASON)?;
-    match fs::remove_file(&path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(format!("cannot clear orphaned takeover: {e}"));
-        }
-        _ => {}
-    }
+    transition(dir, Event::Orphaned, ORPHANED_TAKEOVER_REASON)?;
     Ok(true)
 }
 
@@ -289,88 +427,43 @@ pub fn take_over_by(dir: &Path, pid: u32, connection: &str) -> Result<(), String
         connection: connection.to_owned(),
     };
     let json = serde_json::to_vec(&owner).map_err(|e| e.to_string())?;
+    let before = pause_state(dir);
     write_atomically(&takeover_path, &json).map_err(|e| format!("cannot take over: {e}"))?;
-    let seat_path = dir.join(AGENT_SEAT_ACTIVE_FILE);
-    if seat_path.exists() {
-        let _ = fs::write(&seat_path, b"1");
-        mark_user_active(dir, TAKEOVER_REASON)?;
+    let after = pause::step(before.clone(), Event::TakeOver);
+    if after.pause != before.pause || after.agent_used != before.agent_used {
+        write_pause(dir, TAKEOVER_REASON, false)?;
+        write_flag(dir, AGENT_SEAT_ACTIVE_FILE, b"1")?;
     }
     Ok(())
-}
-
-pub fn set_agent_seat_active(dir: &Path, active: bool) -> Result<(), String> {
-    let _lock = lock_pause(dir)?;
-    let path = dir.join(AGENT_SEAT_ACTIVE_FILE);
-    let result = if active {
-        let used_by_user = taking_over(dir);
-        let write_res = fs::write(&path, if used_by_user { b"1".as_slice() } else { b"" });
-        if write_res.is_ok() && used_by_user {
-            mark_user_active(dir, TAKEOVER_REASON)?;
-        }
-        write_res
-    } else {
-        fs::remove_file(&path)
-    };
-    match result {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(format!("cannot record the agent seat's activity: {e}"))
-        }
-        _ => Ok(()),
-    }
-}
-
-pub fn agent_seat_used_by_user(dir: &Path) -> bool {
-    fs::read(dir.join(AGENT_SEAT_ACTIVE_FILE)).is_ok_and(|bytes| bytes == b"1")
 }
 
 pub fn give_back(dir: &Path) -> Result<(), String> {
     let _lock = lock_pause(dir)?;
-    let takeover_path = dir.join(TAKEOVER_FILE);
-    if !takeover_path.exists() {
+    if !taking_over(dir) {
         return Err("cannot give back: desktop is not taken over".into());
     }
-    write_pause(dir, RESUME_PENDING_REASON)?;
-    fs::remove_file(&takeover_path).map_err(|e| format!("cannot give back: {e}"))?;
     add_note(
         dir,
         "The user changed the screen. Take a screenshot before acting.",
     )?;
-    request_resume(dir)
+    transition(dir, Event::GiveBack, RESUME_PENDING_REASON)
 }
 
 pub fn paused(dir: &Path) -> Option<String> {
     if taking_over(dir) {
-        return Some("the user has taken over the desktop".into());
+        return Some(TAKING_OVER_REASON.into());
     }
-    fs::read_to_string(dir.join(PAUSED_FILE)).ok()
+    read_pause(dir).map(|record| record.reason)
 }
 
-pub fn user_idled(dir: &Path) -> Result<(), String> {
-    let _lock = lock_pause(dir)?;
-    fs::write(dir.join(USER_IDLE_FILE), b"").map_err(|e| format!("cannot mark seat idle: {e}"))?;
-    if paused(dir).as_deref() == Some(RESUME_PENDING_REASON) {
-        clear_pause(dir)?;
-    }
-    Ok(())
+pub fn resume_pending(dir: &Path) -> bool {
+    !taking_over(dir) && read_pause(dir).is_some_and(|record| record.resume_pending)
 }
 
-pub fn user_resumed(dir: &Path, reason: &str) -> Result<(), String> {
-    let _lock = lock_pause(dir)?;
-    mark_user_active(dir, reason)
-}
-
-fn mark_user_active(dir: &Path, reason: &str) -> Result<(), String> {
-    let result = write_pause(dir, reason);
-    match fs::remove_file(dir.join(USER_IDLE_FILE)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(format!("cannot mark seat active: {e}"))
-        }
-        _ => result,
-    }
-}
-
+/// Whether the user uses neither seat: the `user` seat is idle, and so is any
+/// use the user made of the agent seat during a Take over.
 pub fn user_idle(dir: &Path) -> bool {
-    dir.join(USER_IDLE_FILE).exists()
+    pause::idle(pause_state(dir))
 }
 
 pub fn check_note(text: &str) -> Result<&str, String> {
@@ -425,6 +518,18 @@ pub fn add_note(dir: &Path, text: &str) -> Result<usize, String> {
 
 pub fn pending_notes(dir: &Path) -> usize {
     note_names(dir).len()
+}
+
+/// The name of the note that arrived last, which grows with every note.
+pub fn newest_note(dir: &Path) -> Option<String> {
+    note_names(dir).pop()
+}
+
+/// How long the oldest note has waited for the agent's next tool call.
+pub fn oldest_note_age(dir: &Path) -> Option<Duration> {
+    let sent: u64 = note_names(dir).first()?.split('-').next()?.parse().ok()?;
+    let sent = SystemTime::UNIX_EPOCH + Duration::from_nanos(sent);
+    Some(SystemTime::now().duration_since(sent).unwrap_or_default())
 }
 
 pub fn take_notes(dir: &Path) -> Vec<String> {
@@ -791,12 +896,108 @@ mod tests {
         pause(dir, "the user pressed stop").unwrap();
         resume(dir).unwrap();
         assert_eq!(paused(dir).as_deref(), Some(RESUME_PENDING_REASON));
+        assert!(resume_pending(dir));
         pause(dir, "the user pressed stop").unwrap();
-        user_idled(dir).unwrap();
+        seat_event(dir, Event::UserIdle, "").unwrap();
         assert_eq!(paused(dir).as_deref(), Some("the user pressed stop"));
         resume(dir).unwrap();
         resume(dir).unwrap();
         assert_eq!(paused(dir), None);
+    }
+
+    #[test]
+    fn the_files_hold_every_state_and_follow_every_event() {
+        let bools = [false, true];
+        let events = [
+            Event::Stop,
+            Event::Resume,
+            Event::GiveBack,
+            Event::Orphaned,
+            Event::UserActive,
+            Event::UserIdle,
+            Event::AgentActive,
+            Event::AgentIdle,
+        ];
+        for pause in [Pause::Running, Pause::Paused, Pause::Resuming] {
+            for (takeover, user_active) in bools.iter().flat_map(|t| bools.map(|u| (*t, u))) {
+                for agent in [None, Some(false), Some(true)] {
+                    for event in events {
+                        let temp = tempfile::tempdir().unwrap();
+                        let dir = temp.path();
+                        let state = pause::State {
+                            pause,
+                            takeover,
+                            user_active,
+                            agent_active: agent.is_some(),
+                            agent_used: agent == Some(true),
+                        };
+                        if pause != Pause::Running {
+                            write_pause(dir, "before", pause == Pause::Resuming).unwrap();
+                        }
+                        if takeover {
+                            write_flag(dir, TAKEOVER_FILE, b"{}").unwrap();
+                        }
+                        if !user_active {
+                            write_flag(dir, USER_IDLE_FILE, b"").unwrap();
+                        }
+                        if let Some(used) = agent {
+                            let used: &[u8] = if used { b"1" } else { b"" };
+                            write_flag(dir, AGENT_SEAT_ACTIVE_FILE, used).unwrap();
+                        }
+                        assert_eq!(pause_state(dir), state);
+                        transition(dir, event, "after").unwrap();
+                        let expected = pause::step(state.clone(), event);
+                        assert_eq!(pause_state(dir), expected, "{state:?} {event:?}");
+                        assert_eq!(paused(dir).is_some(), pause::model::blocked(expected));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unparsable_pause_file_keeps_the_agent_paused() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        seat_event(dir, Event::UserIdle, "").unwrap();
+        for (contents, reason) in [("", ""), ("by hand\n", "by hand"), ("{}", "{}")] {
+            fs::write(dir.join(PAUSED_FILE), contents).unwrap();
+            assert_eq!(paused(dir).as_deref(), Some(reason));
+            assert!(!resume_pending(dir));
+        }
+        resume(dir).unwrap();
+        assert_eq!(paused(dir), None);
+        fs::create_dir(dir.join(PAUSED_FILE)).unwrap();
+        assert!(paused(dir).unwrap().contains("unreadable"));
+    }
+
+    #[test]
+    fn a_runtime_root_is_a_short_private_directory_of_the_user() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::Builder::new()
+            .prefix("root.")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temp.path();
+        let uid = unsafe { libc::getuid() };
+        let error = |path: &Path, uid| check_root(path, uid).unwrap_err();
+        let mode = |mode| fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o700);
+        assert_eq!(check_root(root, uid), Ok(()));
+        assert!(error(root, uid.wrapping_add(1)).contains("current user"));
+        for loose in [0o750, 0o701, 0o500] {
+            mode(loose);
+            assert!(error(root, uid).contains("must be 0700"), "{loose:o}");
+        }
+        mode(0o700);
+        assert!(error(Path::new("tmp"), uid).contains("absolute"));
+        let link = root.join("link");
+        symlink(root, &link).unwrap();
+        assert!(error(&link, uid).contains("symbolic link"));
+        assert!(check_root(&root.join("missing"), uid).is_err());
+        let exact = PathBuf::from(format!("/{}", "a".repeat(MAX_ROOT_BYTES - 1)));
+        assert!(!error(&exact, uid).contains("bytes"));
+        assert!(error(&exact.join("b"), uid).contains("at most 60"));
     }
 
     #[test]
@@ -807,7 +1008,10 @@ mod tests {
         assert_eq!(add_note(&dir, "second").unwrap(), 2);
         fs::write(dir.join(NOTES_DIR).join(".half-written.tmp"), "partial").unwrap();
         assert_eq!(pending_notes(&dir), 2);
+        assert!(oldest_note_age(&dir).unwrap() < Duration::from_secs(60));
+        assert_eq!(newest_note(&dir), note_names(&dir).last().cloned());
         assert_eq!(take_notes(&dir), ["first", "second"]);
+        assert_eq!(oldest_note_age(&dir), None);
         assert_eq!(take_notes(&dir), Vec::<String>::new());
         assert_eq!(pending_notes(&dir), 0);
         assert!(add_note(&dir, " \n ").is_err());
@@ -875,7 +1079,7 @@ mod tests {
     fn orphaned_takeover_downgrades_to_paused_and_live_owner_blocks_second_takeover() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
-        user_idled(dir).unwrap();
+        seat_event(dir, Event::UserIdle, "").unwrap();
 
         let pid = std::process::id();
         let actual_start = launch::proc_stat(pid).unwrap().start_time;

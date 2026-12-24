@@ -1,14 +1,57 @@
+#![allow(dead_code)]
+
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// A runtime root that no other desktop uses.
+pub fn new_root() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("slt.")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+/// The runtime root of this test process, so its desktops are apart from the
+/// user's and those of the other test processes.
+pub fn runtime_root() -> &'static Path {
+    ROOT.get_or_init(|| {
+        let root = new_root().keep();
+        assert_eq!(unsafe { libc::atexit(remove_runtime_root) }, 0);
+        root
+    })
+}
+
+extern "C" fn remove_runtime_root() {
+    let Some(root) = ROOT.get() else { return };
+    // The desktops of killed servers are removed by their cleanup processes.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::remove_dir(root).is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+pub fn sellaite() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sellaite"));
+    command.env("SELLAITE_RUNTIME_ROOT", runtime_root());
+    command
+}
 
 pub struct Mcp {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    pub notifications: Vec<Value>,
 }
 
 impl Mcp {
@@ -17,7 +60,7 @@ impl Mcp {
     }
 
     pub fn spawn_with_env<'a>(env: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sellaite"))
+        let mut child = sellaite()
             .args(["mcp", "serve"])
             .env("SELLAITE_ALLOWED_DOMAINS", "allowed.example.invalid")
             .envs(env)
@@ -32,6 +75,7 @@ impl Mcp {
             stdin,
             stdout,
             next_id: 1,
+            notifications: Vec::new(),
         };
         let init = mcp.request(
             "initialize",
@@ -42,13 +86,13 @@ impl Mcp {
             }),
         );
         assert_eq!(init["serverInfo"]["name"], "sellaite");
-        writeln!(
-            mcp.stdin,
-            "{}",
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        )
-        .unwrap();
+        mcp.notify("notifications/initialized", json!({}));
         mcp
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) {
+        let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        writeln!(self.stdin, "{message}").unwrap();
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Value {
@@ -66,12 +110,28 @@ impl Mcp {
     }
 
     pub fn read_result(&mut self, id: u64) -> Value {
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        let response: Value = serde_json::from_str(&line).expect("a JSON-RPC response");
+        let response = loop {
+            let message = self.read_message();
+            if message["method"].is_null() {
+                break message;
+            }
+            self.notifications.push(message);
+        };
         assert_eq!(response["id"], id);
         assert!(response.get("error").is_none(), "{response}");
         response["result"].clone()
+    }
+
+    pub fn read_message(&mut self) -> Value {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("a JSON-RPC message")
+    }
+
+    /// The code and the text of the error that a tool returns.
+    pub fn error(&mut self, tool: &str, arguments: Value) -> (String, String) {
+        let result = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        error_of(&result)
     }
 
     pub fn call(&mut self, tool: &str, arguments: Value) -> Value {
@@ -80,7 +140,6 @@ impl Mcp {
         result
     }
 
-    #[allow(dead_code)]
     pub fn signal_and_wait(&mut self, signal: libc::c_int) -> std::process::ExitStatus {
         assert_eq!(
             unsafe { libc::kill(self.child.id() as libc::pid_t, signal) },
@@ -95,6 +154,14 @@ impl Drop for Mcp {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+pub fn error_of(result: &Value) -> (String, String) {
+    assert_eq!(result["isError"], true, "the tool succeeded: {result}");
+    let text = result["content"][0]["text"].as_str().unwrap().to_string();
+    assert_eq!(result["structuredContent"]["Message"], text, "{result}");
+    let code = result["structuredContent"]["Code"].as_str().unwrap();
+    (code.to_string(), text)
 }
 
 pub fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {

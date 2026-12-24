@@ -15,6 +15,7 @@ use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::{
 };
 use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
 
+use crate::pause::Event as PauseEvent;
 use crate::runtime;
 
 pub const TIMEOUT_MS: u32 = 1000;
@@ -53,9 +54,6 @@ struct State {
     seats: Vec<(WlSeat, Option<String>)>,
     runtime_dir: PathBuf,
     user_seat: String,
-    user_active: bool,
-    agent_active: bool,
-    user_used_agent_seat: bool,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
@@ -113,49 +111,22 @@ impl Dispatch<ExtIdleNotificationV1, Seat> for State {
 }
 
 impl State {
-    fn handle_idle_event(&mut self, seat: Seat, event: ext_idle_notification_v1::Event) {
+    fn handle_idle_event(&self, seat: Seat, event: ext_idle_notification_v1::Event) {
         let active = match event {
             ext_idle_notification_v1::Event::Idled => false,
             ext_idle_notification_v1::Event::Resumed => true,
             _ => return,
         };
-        let taking_over = runtime::taking_over(&self.runtime_dir);
-        if self.agent_active && taking_over {
-            self.user_used_agent_seat = true;
-        }
-        match seat {
-            Seat::User => self.user_active = active,
-            Seat::Agent => {
-                self.agent_active = active;
-                if !active {
-                    self.user_used_agent_seat = false;
-                } else if taking_over {
-                    self.user_used_agent_seat = true;
-                }
-                if let Err(e) = runtime::set_agent_seat_active(&self.runtime_dir, active) {
-                    eprintln!("sellaite: {e}");
-                }
-            }
-        }
-        let result = match (seat, active) {
-            (Seat::User, true) => {
-                let reason = format!("the user used their own seat ({})", self.user_seat);
-                runtime::user_resumed(&self.runtime_dir, &reason)
-            }
-            (Seat::Agent, true) if taking_over => {
-                runtime::user_resumed(&self.runtime_dir, runtime::TAKEOVER_REASON)
-            }
-            (Seat::Agent, true) => return,
-            (_, false)
-                if self.user_active
-                    || self.user_used_agent_seat
-                    || runtime::agent_seat_used_by_user(&self.runtime_dir)
-                    || (self.agent_active && taking_over) =>
-            {
-                return;
-            }
-            (_, false) => runtime::user_idled(&self.runtime_dir),
+        let (event, reason) = match (seat, active) {
+            (Seat::User, true) => (
+                PauseEvent::UserActive,
+                format!("the user used their own seat ({})", self.user_seat),
+            ),
+            (Seat::User, false) => (PauseEvent::UserIdle, String::new()),
+            (Seat::Agent, true) => (PauseEvent::AgentActive, runtime::TAKEOVER_REASON.into()),
+            (Seat::Agent, false) => (PauseEvent::AgentIdle, String::new()),
         };
+        let result = runtime::seat_event(&self.runtime_dir, event, &reason);
         if let Err(e) = result {
             eprintln!("sellaite: {e}");
         }
@@ -177,9 +148,6 @@ pub fn watch(
         seats: Vec::new(),
         runtime_dir: runtime_dir.to_path_buf(),
         user_seat: user_seat.to_string(),
-        user_active: false,
-        agent_active: false,
-        user_used_agent_seat: false,
     };
     for global in globals.contents().clone_list() {
         if global.interface == "wl_seat" {
@@ -232,8 +200,11 @@ pub fn watch(
             }
         }
         if !stopping.load(Ordering::Relaxed)
-            && let Err(e) =
-                runtime::user_resumed(&state.runtime_dir, "the user seat watcher disconnected")
+            && let Err(e) = runtime::seat_event(
+                &state.runtime_dir,
+                PauseEvent::UserActive,
+                "the user seat watcher disconnected",
+            )
         {
             eprintln!("sellaite: {e}");
         }
@@ -254,16 +225,13 @@ mod tests {
             seats: Vec::new(),
             runtime_dir: dir.to_path_buf(),
             user_seat: "user".into(),
-            user_active: false,
-            agent_active: false,
-            user_used_agent_seat: false,
         }
     }
 
     #[test]
     fn idle_then_resume_updates_the_marker_and_pauses() {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = state(dir.path());
+        let state = state(dir.path());
 
         state.handle_idle_event(Seat::User, Event::Idled);
         assert!(runtime::user_idle(dir.path()));
@@ -280,7 +248,7 @@ mod tests {
     #[test]
     fn the_agent_seat_counts_as_the_user_only_while_taking_over() {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = state(dir.path());
+        let state = state(dir.path());
         state.handle_idle_event(Seat::User, Event::Idled);
 
         state.handle_idle_event(Seat::Agent, Event::Resumed);
@@ -311,7 +279,7 @@ mod tests {
     #[test]
     fn taking_over_an_active_agent_seat_marks_the_user_active() {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = state(dir.path());
+        let state = state(dir.path());
         state.handle_idle_event(Seat::User, Event::Idled);
         state.handle_idle_event(Seat::Agent, Event::Resumed);
         assert!(runtime::user_idle(dir.path()));
@@ -331,7 +299,7 @@ mod tests {
     #[test]
     fn giving_back_while_agent_seat_is_active_waits_for_agent_seat_to_idle() {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = state(dir.path());
+        let state = state(dir.path());
         state.handle_idle_event(Seat::User, Event::Idled);
 
         // Case 1: Agent seat becomes active during takeover, user seat also wakes and idles after Give back.

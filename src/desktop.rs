@@ -1,20 +1,26 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::call::Call;
 use crate::chord::{Chord, Key};
+use crate::error::{Code, ToolError};
+use crate::geometry::Region;
 use crate::idle;
 use crate::input::{Button, SeatInput};
 use crate::keymap;
 use crate::launch::{self, WindowEvents};
 use crate::runtime;
+use crate::screen::Frame;
 
 pub const AGENT_SEAT: &str = "seat0";
 
@@ -36,6 +42,53 @@ const MAX_LAUNCH_LOG_BYTES: u64 = 16 * 1024 * 1024;
 
 const LAUNCH_LOG: &str = "launch.log";
 
+const PRIVATE_HOME: &str = "home";
+
+const INHERITED: [&str; 24] = [
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_ADDRESS",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_IDENTIFICATION",
+    "LC_MEASUREMENT",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NAME",
+    "LC_NUMERIC",
+    "LC_PAPER",
+    "LC_TELEPHONE",
+    "LC_TIME",
+    "LOCALE_ARCHIVE",
+    "TZ",
+    "TERM",
+    "TERMINFO",
+    "TERMINFO_DIRS",
+];
+
+const INHERITED_RESOURCES: [&str; 4] = [
+    "XDG_CONFIG_DIRS",
+    "XDG_DATA_DIRS",
+    "FONTCONFIG_FILE",
+    "FONTCONFIG_PATH",
+];
+
+// Where the user's own files and D-Bus session are.
+const INHERITED_SESSION: [&str; 7] = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "AT_SPI_BUS_ADDRESS",
+];
+
 static LAUNCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub struct Desktop {
@@ -54,6 +107,49 @@ pub struct Desktop {
     launched: Vec<Child>,
     launch_log_bytes: Arc<AtomicU64>,
     _cleanup: runtime::Cleanup,
+}
+
+/// Whether a launched program shares the user's home and D-Bus session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Isolation {
+    Shared,
+    Private,
+}
+
+impl Isolation {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "shared" => Ok(Self::Shared),
+            "private" => Ok(Self::Private),
+            other => Err(format!(
+                "unknown isolation {other:?}; use shared or private"
+            )),
+        }
+    }
+
+    fn environment(
+        self,
+        home: &Path,
+        get: impl Fn(&str) -> Option<OsString>,
+    ) -> Vec<(&'static str, OsString)> {
+        let session: &[&'static str] = match self {
+            Self::Shared => &INHERITED_SESSION,
+            Self::Private => &[],
+        };
+        let mut environment: Vec<_> = INHERITED
+            .iter()
+            .chain(&INHERITED_RESOURCES)
+            .chain(session)
+            .filter_map(|&name| Some((name, get(name)?)))
+            .collect();
+        if self == Self::Private {
+            environment.push(("HOME", home.into()));
+            // Without an address, D-Bus clients look for a session bus at
+            // well-known places or start one.
+            environment.push(("DBUS_SESSION_BUS_ADDRESS", "disabled:".into()));
+        }
+        environment
+    }
 }
 
 pub struct Launched {
@@ -381,27 +477,75 @@ impl Desktop {
         runtime::take_notes(&self.runtime_dir)
     }
 
-    pub fn click(&mut self, x: u32, y: u32, button: Button) -> Result<(), String> {
-        self.input.click(x, y, button)
+    pub fn taking_over(&self) -> bool {
+        runtime::taking_over(&self.runtime_dir)
     }
 
-    pub fn type_text(&mut self, text: &str) -> Result<(), String> {
-        if text.chars().count() > MAX_TYPE_CHARS {
-            return Err(format!("text must be at most {MAX_TYPE_CHARS} characters"));
-        }
+    pub fn move_to(&mut self, point: (u32, u32)) -> Result<(), ToolError> {
+        Ok(self.input.move_to(point)?)
+    }
+
+    pub fn click(
+        &mut self,
+        point: (u32, u32),
+        button: Button,
+        count: u32,
+        call: &Call,
+    ) -> Result<(), ToolError> {
+        let dir = &self.runtime_dir;
+        self.input
+            .click(point, button, count, || may_continue(dir, call))
+    }
+
+    pub fn scroll(&mut self, point: (u32, u32), notches: (i32, i32)) -> Result<(), ToolError> {
+        Ok(self.input.scroll(point, notches)?)
+    }
+
+    pub fn drag(
+        &mut self,
+        from: (u32, u32),
+        to: (u32, u32),
+        button: Button,
+        call: &Call,
+    ) -> Result<(), ToolError> {
+        let dir = &self.runtime_dir;
+        self.input
+            .drag(from, to, button, || may_continue(dir, call))
+    }
+
+    pub fn type_text(&mut self, text: &str, call: &Call) -> Result<(), ToolError> {
+        check_text(text).map_err(ToolError::invalid)?;
         self.refuse_outside_base_in_x11(text.chars())?;
-        let runtime_dir = self.runtime_dir.clone();
-        self.input.type_text(text, || runtime::paused(&runtime_dir))
+        let dir = &self.runtime_dir;
+        self.input.type_text(text, |typed| {
+            if let Some(reason) = runtime::paused(dir) {
+                return Err(ToolError::new(
+                    Code::Paused,
+                    format!(
+                        "the user paused the agent ({reason}) after typing {typed} characters; do not retry until the user resumes it from the sellaite dashboard"
+                    ),
+                ));
+            }
+            call.check().map_err(|error| {
+                ToolError::new(
+                    error.code,
+                    format!("{} after typing {typed} characters", error.message),
+                )
+            })
+        })
     }
 
-    pub fn key(&mut self, chord: &Chord) -> Result<(), String> {
+    pub fn key(&mut self, chord: &Chord) -> Result<(), ToolError> {
         if let Key::Char(c) = chord.key {
             self.refuse_outside_base_in_x11([c].into_iter())?;
         }
-        self.input.key(chord)
+        Ok(self.input.key(chord)?)
     }
 
-    fn refuse_outside_base_in_x11(&self, chars: impl Iterator<Item = char>) -> Result<(), String> {
+    fn refuse_outside_base_in_x11(
+        &self,
+        chars: impl Iterator<Item = char>,
+    ) -> Result<(), ToolError> {
         let base = keymap::base();
         let mut outside = String::new();
         for c in chars.filter(|c| !base.contains(c)) {
@@ -412,16 +556,36 @@ impl Desktop {
         if outside.is_empty() || !launch::focuses_x11(&self.swaysock, AGENT_SEAT)? {
             return Ok(());
         }
-        Err(format!(
+        Err(ToolError::invalid(format!(
             "the focused window is an X11 window, which receives only printable ASCII, Return, \
              Tab, BackSpace and Escape from type and key; {outside:?} cannot be sent to it"
-        ))
+        )))
     }
 
-    pub fn launch(&mut self, argv: &[String], wait: Option<Duration>) -> Result<Launched, String> {
+    fn private_home(&self) -> Result<PathBuf, String> {
+        let home = self.runtime_dir.join(PRIVATE_HOME);
+        match fs::DirBuilder::new().mode(0o700).create(&home) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                Err(format!("cannot create {}: {e}", home.display()))
+            }
+            _ => Ok(home),
+        }
+    }
+
+    pub fn launch(
+        &mut self,
+        argv: &[String],
+        isolation: Isolation,
+        wait: Option<Duration>,
+        call: &mut Call,
+    ) -> Result<Launched, ToolError> {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| "argv must name a program".to_string())?;
+        let home = match isolation {
+            Isolation::Shared => PathBuf::new(),
+            Isolation::Private => self.private_home()?,
+        };
         self.launched
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         let mut events = WindowEvents::subscribe(&self.swaysock)?;
@@ -460,47 +624,7 @@ impl Desktop {
             command
                 .args(args)
                 .env_clear()
-                .envs(
-                    [
-                        "PATH",
-                        "HOME",
-                        "USER",
-                        "LOGNAME",
-                        "SHELL",
-                        "LANG",
-                        "LANGUAGE",
-                        "LC_ALL",
-                        "LC_ADDRESS",
-                        "LC_COLLATE",
-                        "LC_CTYPE",
-                        "LC_IDENTIFICATION",
-                        "LC_MEASUREMENT",
-                        "LC_MESSAGES",
-                        "LC_MONETARY",
-                        "LC_NAME",
-                        "LC_NUMERIC",
-                        "LC_PAPER",
-                        "LC_TELEPHONE",
-                        "LC_TIME",
-                        "LOCALE_ARCHIVE",
-                        "TZ",
-                        "TERM",
-                        "TERMINFO",
-                        "TERMINFO_DIRS",
-                        "XDG_CONFIG_HOME",
-                        "XDG_CONFIG_DIRS",
-                        "XDG_DATA_HOME",
-                        "XDG_DATA_DIRS",
-                        "XDG_CACHE_HOME",
-                        "XDG_STATE_HOME",
-                        "FONTCONFIG_FILE",
-                        "FONTCONFIG_PATH",
-                        "DBUS_SESSION_BUS_ADDRESS",
-                        "AT_SPI_BUS_ADDRESS",
-                    ]
-                    .into_iter()
-                    .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
-                )
+                .envs(isolation.environment(&home, |name| std::env::var_os(name)))
                 .env("XDG_RUNTIME_DIR", &self.runtime_dir)
                 .env("WAYLAND_DISPLAY", &self.wayland_display)
                 .env("SWAYSOCK", &self.swaysock)
@@ -534,6 +658,8 @@ impl Desktop {
                 let deadline = Instant::now() + timeout;
                 let mut exited = None;
                 loop {
+                    call.check()?;
+                    call.report("waiting for a window", timeout);
                     if let Some(remapper) = &mut remapper {
                         remapper.poll(&target);
                     }
@@ -551,10 +677,7 @@ impl Desktop {
                         if let Some(pump) = log_pump.take() {
                             let _ = pump.join();
                         }
-                        return Err(format!(
-                            "{program} (pid {pid}) exited with {status} before a window mapped; its output is in {}",
-                            log_path.display()
-                        ));
+                        return Err(exited_early(program, pid, status, &log_path));
                     }
                     if Instant::now() >= deadline {
                         if let Some(status) = exited
@@ -563,15 +686,15 @@ impl Desktop {
                             if let Some(pump) = log_pump.take() {
                                 let _ = pump.join();
                             }
-                            return Err(format!(
-                                "{program} (pid {pid}) exited with {status} before a window mapped; its output is in {}",
-                                log_path.display()
-                            ));
+                            return Err(exited_early(program, pid, status, &log_path));
                         }
-                        return Err(format!(
-                            "{program} (pid {pid}) is running but mapped no window within {} ms; its output is in {}; stop_desktop stops it",
-                            timeout.as_millis(),
-                            log_path.display()
+                        return Err(ToolError::new(
+                            Code::TimedOut,
+                            format!(
+                                "{program} (pid {pid}) is running but mapped no window within {} ms; its output is in {}; stop_desktop stops it",
+                                timeout.as_millis(),
+                                log_path.display()
+                            ),
                         ));
                     }
                 }
@@ -624,10 +747,11 @@ impl Desktop {
         self.launched.clear();
     }
 
-    pub fn screenshot(&self) -> Result<Vec<u8>, String> {
+    fn grim(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         run_command_with_timeout(
             Command::new("grim")
-                .args(["-t", "png", "-"])
+                .args(args)
+                .arg("-")
                 .env("XDG_RUNTIME_DIR", &self.runtime_dir)
                 .env("WAYLAND_DISPLAY", &self.wayland_display),
             "grim",
@@ -635,6 +759,58 @@ impl Desktop {
             SCREENSHOT_TIMEOUT,
         )
     }
+
+    pub fn screenshot(&self) -> Result<Vec<u8>, String> {
+        self.grim(&["-t", "png"])
+    }
+
+    /// The raw pixels of the desktop or of one region of it.
+    pub fn capture(&self, region: Option<Region>) -> Result<Frame, String> {
+        let bytes = match region {
+            None => self.grim(&["-t", "ppm"]),
+            Some(r) => {
+                let geometry = format!("{},{} {}x{}", r.x, r.y, r.width, r.height);
+                self.grim(&["-t", "ppm", "-g", &geometry])
+            }
+        }?;
+        Frame::from_ppm(&bytes)
+    }
+}
+
+/// Fails when the user paused the agent or the client cancelled the call.
+fn may_continue(runtime_dir: &Path, call: &Call) -> Result<(), ToolError> {
+    match runtime::paused(runtime_dir) {
+        Some(reason) => Err(ToolError::paused(&reason)),
+        None => call.check(),
+    }
+}
+
+/// Whether `type` can send the text to a Wayland or an X11 window.
+pub fn check_text(text: &str) -> Result<(), String> {
+    if text.chars().count() > MAX_TYPE_CHARS {
+        return Err(format!("text must be at most {MAX_TYPE_CHARS} characters"));
+    }
+    check_control("text", text)
+}
+
+pub fn check_control(what: &str, text: &str) -> Result<(), String> {
+    let untypable = keymap::untypable(text);
+    if untypable.is_empty() {
+        return Ok(());
+    }
+    let untypable: String = untypable.into_iter().collect();
+    Err(format!(
+        "{what} has the control characters {untypable:?}, which no key types; the only control \
+         characters are \\n (Return), \\t (Tab), \\u0008 (BackSpace) and \\u001b (Escape)"
+    ))
+}
+
+fn exited_early(program: &str, pid: u32, status: ExitStatus, log: &Path) -> ToolError {
+    format!(
+        "{program} (pid {pid}) exited with {status} before a window mapped; its output is in {}",
+        log.display()
+    )
+    .into()
 }
 
 fn run_command_with_timeout(
@@ -769,6 +945,40 @@ mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ECHILD)
         );
+    }
+
+    #[test]
+    fn a_private_launch_leaves_out_the_users_home_and_session_bus() {
+        let home = Path::new("/run/desktop/home");
+        let environment = |isolation: Isolation| {
+            isolation.environment(home, |name| Some(format!("user-{name}").into()))
+        };
+        let shared = environment(Isolation::Shared);
+        for name in INHERITED_SESSION {
+            assert!(shared.contains(&(name, format!("user-{name}").into())));
+        }
+        let private = environment(Isolation::Private);
+        assert!(private.contains(&("PATH", "user-PATH".into())));
+        assert!(private.contains(&("FONTCONFIG_FILE", "user-FONTCONFIG_FILE".into())));
+        let session: Vec<_> = private
+            .into_iter()
+            .filter(|(name, _)| INHERITED_SESSION.contains(name))
+            .collect();
+        assert_eq!(
+            session,
+            [
+                ("HOME", home.into()),
+                ("DBUS_SESSION_BUS_ADDRESS", "disabled:".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn text_with_untypable_control_characters_is_refused() {
+        assert_eq!(check_text("a\n\t\u{8}\u{1b}\u{e9}"), Ok(()));
+        let error = check_text("a\r\nb\u{7f}").unwrap_err();
+        assert!(error.contains(r#""\r\u{7f}""#), "{error}");
+        assert!(check_text(&"a".repeat(MAX_TYPE_CHARS + 1)).is_err());
     }
 
     #[test]

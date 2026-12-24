@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
@@ -29,6 +31,13 @@ pub enum Event {
     Seat(String),
     Button(u32),
     Key(u32),
+    /// A released button, and how far the pointer moved since the press.
+    Released(u32, (i32, i32)),
+    /// Wheel notches: down and right are positive.
+    Scroll {
+        vertical: bool,
+        notches: i32,
+    },
 }
 
 pub struct FirstSeatClient {
@@ -50,6 +59,8 @@ impl FirstSeatClient {
             surface: None,
             buffer: None,
             size: (640, 480),
+            pointer: (0.0, 0.0),
+            pressed_at: (0.0, 0.0),
         };
         let first_seat = globals
             .contents()
@@ -142,6 +153,8 @@ struct State {
     surface: Option<WlSurface>,
     buffer: Option<WlBuffer>,
     size: (i32, i32),
+    pointer: (f64, f64),
+    pressed_at: (f64, f64),
 }
 
 impl State {
@@ -210,14 +223,43 @@ impl Dispatch<WlPointer, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button {
-            button,
-            state: WEnum::Value(wl_pointer::ButtonState::Pressed),
-            ..
-        } = event
-        {
-            state.events.lock().unwrap().push(Event::Button(button));
-        }
+        let recorded = match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer = (surface_x, surface_y);
+                return;
+            }
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                state.pressed_at = state.pointer;
+                Event::Button(button)
+            }
+            wl_pointer::Event::Button { button, .. } => {
+                let ((x, y), (from_x, from_y)) = (state.pointer, state.pressed_at);
+                let moved = ((x - from_x).round() as i32, (y - from_y).round() as i32);
+                Event::Released(button, moved)
+            }
+            wl_pointer::Event::AxisDiscrete {
+                axis: WEnum::Value(axis),
+                discrete,
+            } => Event::Scroll {
+                vertical: axis == wl_pointer::Axis::VerticalScroll,
+                notches: discrete,
+            },
+            _ => return,
+        };
+        state.events.lock().unwrap().push(recorded);
     }
 }
 

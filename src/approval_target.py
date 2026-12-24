@@ -1,4 +1,7 @@
-"""Return the AT-SPI target for a desktop-scoped click or focused input."""
+"""Return the AT-SPI target for a desktop-scoped click or focused input.
+
+With --check, only report whether the accessibility bus answers.
+"""
 import ctypes as C
 import json
 import os
@@ -132,6 +135,9 @@ if init() != 0:
 root = desktop(0)
 if not root:
     sys.exit(1)
+if sys.argv[1] == "--check":
+    # Without a session bus the desktop has a placeholder that answers nothing.
+    sys.exit(0 if count(root, None) >= 0 else 1)
 marker = ("SELLAITE_DESKTOP=" + sys.argv[1]).encode()
 point = [int(value) for value in sys.argv[2].split(",")] if sys.argv[2] else None
 owner, title = int(sys.argv[3]), sys.argv[4]

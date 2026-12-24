@@ -45,6 +45,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--bg);
@@ -74,6 +75,7 @@ nav h2, main h2 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-we
 nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 nav a {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
@@ -96,6 +98,12 @@ nav .size { color: var(--muted); font-variant-numeric: tabular-nums; }
 }
 .badge.running { background: var(--running-bg); color: var(--running-text); }
 .badge.paused { background: var(--paused-bg); color: var(--paused-text); }
+.badge.notes { border: 1px solid var(--border); color: var(--muted); }
+.badge.overdue, .compose .row .hint.overdue {
+  background: var(--paused-bg);
+  color: var(--paused-text);
+  font-weight: 600;
+}
 .badge.approval {
   background: var(--approval-bg);
   color: var(--approval-text);
@@ -198,6 +206,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .compose textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .compose .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .compose .row .hint { flex: 1 1 240px; color: var(--muted); }
+.compose .row .hint.overdue { padding: 4px 8px; border-radius: 6px; }
 .error { color: var(--danger); }
 .empty {
   padding: 24px;

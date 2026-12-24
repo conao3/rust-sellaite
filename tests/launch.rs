@@ -265,7 +265,7 @@ fn sigkill_cleans_up_the_desktop() {
 fn mcp_startup_cleans_up_marked_processes_from_a_stale_desktop() {
     let dir = tempfile::Builder::new()
         .prefix("sel.")
-        .tempdir_in("/tmp")
+        .tempdir_in(common::runtime_root())
         .unwrap();
     let id = dir.path().file_name().unwrap().to_str().unwrap();
     let id = id.strip_prefix("sel.").unwrap();

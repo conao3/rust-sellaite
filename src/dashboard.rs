@@ -26,6 +26,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::{Mutex, Notify};
 
+use crate::diagnostics::debug;
 use crate::{graphql, runtime};
 
 const INDEX: &str = include_str!("dashboard.html");
@@ -445,7 +446,10 @@ async fn authorize_request(
     request: Request,
     next: Next,
 ) -> Response {
+    // The query can hold the token, so it stays out of the diagnostics.
+    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
     let mut response = dashboard_response(&config, request, next).await;
+    debug(|| format!("{method} {path:?}: {}", response.status().as_u16()));
     let headers = response.headers_mut();
     for (name, value) in [
         (header::CACHE_CONTROL, "no-store"),
@@ -457,6 +461,22 @@ async fn authorize_request(
         headers.insert(name, HeaderValue::from_static(value));
     }
     response
+}
+
+fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value)
+}
+
+/// Where the startup URL leads: to the desktop it names, without the token.
+fn signed_in_page(query: &str) -> String {
+    match query_value(query, "desktop").filter(|id| runtime::is_id(id)) {
+        Some(id) => format!("/?desktop={id}"),
+        None => "/".to_owned(),
+    }
 }
 
 async fn dashboard_response(config: &Config, request: Request, next: Next) -> Response {
@@ -484,17 +504,14 @@ async fn dashboard_response(config: &Config, request: Request, next: Next) -> Re
     } else {
         config.cookie_name.clone()
     };
+    let query = request.uri().query().unwrap_or_default();
     if request.method() == Method::GET
         && request.uri().path() == "/"
-        && request
-            .uri()
-            .query()
-            .and_then(|query| query.strip_prefix("token="))
-            .is_some_and(|value| matches_token(token, value))
+        && query_value(query, "token").is_some_and(|value| matches_token(token, value))
     {
         let attributes = if secure { "; Secure" } else { "" };
         let cookie = format!("{cookie_name}={token}; Path=/; HttpOnly; SameSite=Lax{attributes}");
-        let mut response = Redirect::to("/").into_response();
+        let mut response = Redirect::to(&signed_in_page(query)).into_response();
         response
             .headers_mut()
             .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
@@ -923,6 +940,24 @@ mod tests {
         ] {
             assert!(parse_origin(bad).is_err(), "{bad} was accepted");
         }
+    }
+
+    #[test]
+    fn the_startup_url_opens_only_a_well_formed_desktop_id() {
+        for (query, page) in [
+            ("token=T", "/"),
+            ("token=T&desktop=Ab12Cd", "/?desktop=Ab12Cd"),
+            ("desktop=Ab12Cd&token=T", "/?desktop=Ab12Cd"),
+            ("token=T&desktop=", "/"),
+            ("token=T&desktop=Ab12C", "/"),
+            ("token=T&desktop=//evil", "/"),
+            ("token=T&desktop=%0d%0aX", "/"),
+            ("token=T&desktop=bad&desktop=Ab12Cd", "/"),
+        ] {
+            assert_eq!(query_value(query, "token"), Some("T"), "{query}");
+            assert_eq!(signed_in_page(query), page, "{query}");
+        }
+        assert_eq!(query_value("tokens=T&token", "token"), None);
     }
 
     #[test]

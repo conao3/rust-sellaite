@@ -1,0 +1,43 @@
+{
+  "format": "leanfran-lock",
+  "version": 2,
+  "languages": {
+    "rust": {
+      "inputs": {
+        "compiler": "8/4.35.0",
+        "library": "945acb6a73f8b09b303abe1c06ed73bffd4a013928a60f751c8b6b18cf6c8b71",
+        "host": "",
+        "proofs": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "blocks": [
+        {
+          "name": "sellaite::chord::model",
+          "source": "src/chord.rs",
+          "hash": "12bab4f9bfc6e7bc998194df214d30f130d2b8908f84fe9d6aca77b0d1c98d39"
+        },
+        {
+          "name": "sellaite::geometry::model",
+          "source": "src/geometry.rs",
+          "hash": "9f9618d8cf542794d9aa2e03dcb6378a97a3731d2a5175a5d2bcaceeb2558456"
+        },
+        {
+          "name": "sellaite::keymap::model",
+          "source": "src/keymap.rs",
+          "hash": "eefc57ae7c27c8545bac1da242696beb604f30be40f224fadff9646731e84695"
+        },
+        {
+          "name": "sellaite::pause::model",
+          "source": "src/pause.rs",
+          "hash": "1fa0793dcfdca77a887f94ccafaacc72723d988b166f9d46b75898d212de5c11"
+        },
+        {
+          "name": "sellaite::policy::model",
+          "source": "src/policy.rs",
+          "hash": "ee3590cda563e56399f169dced2b7bc050e7154d01f00b07a281a172400e1e35"
+        }
+      ],
+      "theorems": [],
+      "functions": []
+    }
+  }
+}

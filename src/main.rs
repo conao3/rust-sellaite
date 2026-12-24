@@ -1,14 +1,21 @@
 mod approval;
+mod call;
 mod chord;
 mod dashboard;
 mod desktop;
+mod diagnostics;
+mod error;
+mod geometry;
 mod graphql;
 mod idle;
 mod input;
 mod keymap;
 mod launch;
 mod mcp;
+mod pause;
+mod policy;
 mod runtime;
+mod screen;
 
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -20,9 +27,13 @@ struct Cli {
     /// Format command results
     #[arg(long, global = true, value_enum, default_value = "json")]
     output: Output,
-    /// Write command diagnostics to standard error
-    #[arg(long, global = true)]
+    /// Write diagnostics to standard error: tool calls and their outcomes,
+    /// approvals and HTTP requests, without tokens, arguments or typed text
+    #[arg(long, global = true, overrides_with = "no_debug")]
     debug: bool,
+    /// Write no diagnostics (the default)
+    #[arg(long, global = true, overrides_with = "debug")]
+    no_debug: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -73,6 +84,19 @@ enum DesktopCommand {
         /// (file:///dev/stdin reads standard input)
         #[arg(long, value_parser = note_text)]
         text: String,
+    },
+    /// Pause the agent of a desktop, as Stop the agent does in the dashboard
+    PauseDesktop {
+        /// The desktop's Id (as list-desktops and the dashboard show it)
+        #[arg(long, value_parser = desktop_id)]
+        desktop_id: String,
+    },
+    /// Let the agent of a desktop act again once the user's seat has been idle
+    /// for 1 second; fails while the user has taken over the desktop
+    ResumeDesktop {
+        /// The desktop's Id (as list-desktops and the dashboard show it)
+        #[arg(long, value_parser = desktop_id)]
+        desktop_id: String,
     },
 }
 
@@ -164,8 +188,11 @@ enum DashboardCommand {
         token_file: Option<std::path::PathBuf>,
         /// Serve without the startup token, for a host whose local users and
         /// processes may all use the dashboard
-        #[arg(long, conflicts_with = "token_file")]
+        #[arg(long, conflicts_with = "token_file", overrides_with = "token")]
         no_token: bool,
+        /// Require the startup token (the default)
+        #[arg(long, overrides_with = "no_token")]
+        token: bool,
     },
 }
 
@@ -173,9 +200,40 @@ enum DashboardCommand {
 enum McpCommand {
     /// Serve MCP over stdio
     #[command(alias = "serve")]
-    ServeMcp,
+    ServeMcp {
+        /// How long an approval waits for the user's decision, in milliseconds
+        #[arg(long, env = "SELLAITE_APPROVAL_TIMEOUT_MS", default_value_t = approval::DEFAULT_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(1..=3_600_000))]
+        approval_timeout_ms: u64,
+        /// What to do with input whose target AT-SPI2 could not check because
+        /// the lookup failed or timed out: allow it, ask the user to approve
+        /// it, or return an error
+        #[arg(
+            long,
+            env = "SELLAITE_APPROVAL_PROBE_FAILURE",
+            value_enum,
+            default_value = "allow"
+        )]
+        approval_probe_failure: ProbeFailure,
+    },
     #[command(hide = true)]
     ReapDesktop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ProbeFailure {
+    Allow,
+    Approve,
+    Error,
+}
+
+impl From<ProbeFailure> for policy::OnFailure {
+    fn from(value: ProbeFailure) -> Self {
+        match value {
+            ProbeFailure::Allow => Self::Allow,
+            ProbeFailure::Approve => Self::Approve,
+            ProbeFailure::Error => Self::Error,
+        }
+    }
 }
 
 const EXIT_USAGE: i32 = 252;
@@ -284,15 +342,43 @@ fn print_result(output: Output, result: Value) {
     print!("{}", format_result(output, &result));
 }
 
+fn fail(code: i32, message: &str) -> ! {
+    eprintln!("sellaite: {message}");
+    std::process::exit(code);
+}
+
+/// Changes a running desktop and prints its state afterwards.
+fn change_desktop(
+    output: Output,
+    id: &str,
+    change: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) {
+    let Some(dir) = runtime::live_dir(id) else {
+        fail(EXIT_TARGET, &format!("no desktop {id} is running"));
+    };
+    match change(&dir) {
+        Ok(()) => print_result(output, json!(graphql::Desktop::read(id, &dir))),
+        Err(error) => fail(EXIT_FAILURE, &error),
+    }
+}
+
 fn main() {
     let cli = parse_cli().unwrap_or_else(|e| {
         let code = if e.use_stderr() { EXIT_USAGE } else { 0 };
         let _ = e.print();
         std::process::exit(code);
     });
-    if cli.debug {
-        eprintln!("sellaite: command parsed");
+    diagnostics::enable(cli.debug);
+    if let Err(error) = runtime::init_root() {
+        fail(EXIT_USAGE, &error);
     }
+    diagnostics::debug(|| {
+        format!(
+            "version {}, runtime directories in {}",
+            env!("CARGO_PKG_VERSION"),
+            runtime::temp_root().display()
+        )
+    });
     match cli.command {
         Command::Schema {
             command: SchemaCommand::GetSdl,
@@ -303,7 +389,11 @@ fn main() {
             );
         }
         Command::Mcp {
-            command: McpCommand::ServeMcp,
+            command:
+                McpCommand::ServeMcp {
+                    approval_timeout_ms,
+                    approval_probe_failure,
+                },
         } => {
             for dir in runtime::remove_stale() {
                 eprintln!(
@@ -311,19 +401,22 @@ fn main() {
                     dir.display()
                 );
             }
-            let stdin = std::io::stdin().lock();
-            let stdout = std::io::stdout().lock();
-            if let Err(e) = mcp::Server::default().serve(stdin, stdout) {
-                eprintln!("sellaite: {e}");
-                std::process::exit(EXIT_FAILURE);
+            let approval = approval::Options {
+                timeout: std::time::Duration::from_millis(approval_timeout_ms),
+                on_failure: approval_probe_failure.into(),
+            };
+            let stdin = std::io::BufReader::new(std::io::stdin());
+            let stdout = call::Output::new(std::io::stdout());
+            let served = mcp::Server::new(approval).serve(stdin, stdout);
+            if let Err(e) = served {
+                fail(EXIT_FAILURE, &e.to_string());
             }
         }
         Command::Mcp {
             command: McpCommand::ReapDesktop,
         } => {
             if let Err(e) = runtime::reap_desktop() {
-                eprintln!("sellaite: {e}");
-                std::process::exit(EXIT_FAILURE);
+                fail(EXIT_FAILURE, &e);
             }
         }
         Command::Dashboard {
@@ -335,6 +428,7 @@ fn main() {
                     allowed_logins,
                     token_file,
                     no_token,
+                    token: _,
                 },
         } => {
             let token = match token_file {
@@ -345,8 +439,7 @@ fn main() {
             if let Err(e) =
                 dashboard::serve(address, &novnc_dir, &public_origins, allowed_logins, token)
             {
-                eprintln!("sellaite: {e}");
-                std::process::exit(EXIT_FAILURE);
+                fail(EXIT_FAILURE, &e);
             }
         }
         Command::Desktop {
@@ -355,18 +448,21 @@ fn main() {
         Command::Desktop {
             command: DesktopCommand::CreateNote { desktop_id, text },
         } => {
-            let Some(dir) = runtime::live_dir(&desktop_id) else {
-                eprintln!("sellaite: no desktop {desktop_id} is running");
-                std::process::exit(EXIT_TARGET);
-            };
-            match runtime::add_note(&dir, &text) {
-                Ok(_) => print_result(cli.output, json!(graphql::Desktop::read(&desktop_id, &dir))),
-                Err(e) => {
-                    eprintln!("sellaite: {e}");
-                    std::process::exit(EXIT_FAILURE);
-                }
-            }
+            change_desktop(cli.output, &desktop_id, |dir| {
+                runtime::add_note(dir, &text).map(|_| ())
+            });
         }
+        Command::Desktop {
+            command: DesktopCommand::PauseDesktop { desktop_id },
+        } => change_desktop(cli.output, &desktop_id, |dir| {
+            runtime::pause(dir, "the user ran sellaite desktop pause-desktop")
+        }),
+        Command::Desktop {
+            command: DesktopCommand::ResumeDesktop { desktop_id },
+        } => change_desktop(cli.output, &desktop_id, |dir| {
+            let _ = runtime::clear_orphaned_takeover(dir);
+            runtime::resume(dir)
+        }),
     }
 }
 
@@ -510,6 +606,7 @@ mod tests {
                         allowed_logins,
                         token_file,
                         no_token,
+                        token: _,
                     },
             } => {
                 assert_eq!(address, "[::1]:8730".parse().unwrap());
@@ -521,6 +618,60 @@ mod tests {
             }
             _ => panic!("unexpected command variant"),
         }
+
+        // The last one of a pair of opposite flags wins.
+        let token = |flags: &[&str]| {
+            let args = ["sellaite", "dashboard", "start-dashboard"];
+            match parse_cli_from(args.iter().chain(flags)).unwrap().command {
+                Command::Dashboard {
+                    command: DashboardCommand::StartDashboard { no_token, .. },
+                } => !no_token,
+                _ => panic!("unexpected command variant"),
+            }
+        };
+        assert!(token(&[]));
+        assert!(token(&["--token"]));
+        assert!(token(&["--no-token", "--token"]));
+        assert!(!token(&["--token", "--no-token"]));
+        assert!(token(&["--token", "--token-file", "/tmp/tok"]));
+        let debug = |flags: &[&str]| {
+            let args = ["sellaite", "desktop", "list-desktops"];
+            parse_cli_from(args.iter().chain(flags)).unwrap().debug
+        };
+        assert!(!debug(&[]));
+        assert!(debug(&["--no-debug", "--debug"]));
+        assert!(!debug(&["--debug", "--no-debug"]));
+
+        let serve = |flags: &[&str]| {
+            let args = ["sellaite", "mcp", "serve-mcp"];
+            match parse_cli_from(args.iter().chain(flags))?.command {
+                Command::Mcp {
+                    command:
+                        McpCommand::ServeMcp {
+                            approval_timeout_ms,
+                            approval_probe_failure,
+                        },
+                } => Ok((approval_timeout_ms, approval_probe_failure)),
+                _ => panic!("unexpected command variant"),
+            }
+        };
+        let defaults = serve(&[]).unwrap_or_else(|e: clap::Error| panic!("{e}"));
+        assert_eq!(defaults, (60_000, ProbeFailure::Allow));
+        for (value, parsed) in [
+            ("allow", ProbeFailure::Allow),
+            ("approve", ProbeFailure::Approve),
+            ("error", ProbeFailure::Error),
+        ] {
+            let flags = [
+                "--approval-timeout-ms",
+                "250",
+                "--approval-probe-failure",
+                value,
+            ];
+            assert!(serve(&flags).is_ok_and(|options| options == (250, parsed)));
+        }
+        assert!(serve(&["--approval-timeout-ms", "0"]).is_err());
+        assert!(serve(&["--approval-probe-failure", "deny"]).is_err());
 
         // Validation errors report to stderr (maps to EXIT_USAGE = 252).
         let long_note = "x".repeat(2001);

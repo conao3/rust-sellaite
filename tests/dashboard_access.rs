@@ -108,6 +108,33 @@ fn the_public_origin_needs_an_allowed_tailscale_login() {
         |line| line == format!("set-cookie: {session}; Path=/; HttpOnly; SameSite=Lax; Secure")
     ));
 
+    for (query, page) in [
+        (
+            format!("token={}&desktop=Ab12Cd", dashboard.token),
+            "/?desktop=Ab12Cd",
+        ),
+        (
+            format!("desktop=Ab12Cd&token={}", dashboard.token),
+            "/?desktop=Ab12Cd",
+        ),
+        (
+            format!("token={}&desktop=//evil.example", dashboard.token),
+            "/",
+        ),
+        (format!("token={}&desktop=../../x", dashboard.token), "/"),
+    ] {
+        let (status, headers) = dashboard.request("GET", &format!("/?{query}"), &[public, owner]);
+        assert_eq!(status, 303);
+        assert!(
+            headers
+                .lines()
+                .any(|line| line == format!("location: {page}")),
+            "{query}: {headers}"
+        );
+    }
+    let link = "/?token=wrong&desktop=Ab12Cd";
+    assert_eq!(dashboard.status("GET", link, &[public, owner]), 403);
+
     assert_eq!(dashboard.status("GET", "/", &[public, owner, cookie]), 200);
     assert_eq!(
         dashboard.status("GET", "/health", &[public, owner, cookie]),

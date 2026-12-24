@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use serde_json::{Value, json};
 
-use common::{Mcp, wait_for};
+use common::{Mcp, error_of, new_root, runtime_root, sellaite, wait_for};
 use first_seat::{Event, FirstSeatClient};
 
 struct Dashboard {
@@ -23,7 +23,12 @@ struct Dashboard {
 
 impl Dashboard {
     fn spawn() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sellaite"))
+        Self::spawn_in(runtime_root())
+    }
+
+    fn spawn_in(root: &Path) -> Self {
+        let mut child = sellaite()
+            .env("SELLAITE_RUNTIME_ROOT", root)
             .args(["dashboard", "serve", "--address", "127.0.0.1:0"])
             .stdout(Stdio::piped())
             .spawn()
@@ -94,7 +99,7 @@ impl Dashboard {
     fn control(&self, action: &str, id: &str, origin: &str) -> (u16, Value) {
         self.graphql(
             origin,
-            &format!("mutation($id: String!) {{ {action}(id: $id) {{ id }} }}"),
+            &format!("mutation($id: String!) {{ {action}(id: $id) {{ ... on Desktop {{ id }} ... on OperationError {{ code message }} }} }}"),
             json!({"id": id}),
         )
     }
@@ -102,7 +107,7 @@ impl Dashboard {
     fn note(&self, id: &str, origin: &str, text: &str) -> (u16, Value) {
         self.graphql(
             origin,
-            "mutation($id: String!, $text: String!) { createNote(id: $id, text: $text) { PendingNotes: pendingNotes } }",
+            "mutation($id: String!, $text: String!) { createNote(id: $id, text: $text) { ... on Desktop { PendingNotes: pendingNotes } ... on OperationError { code message } } }",
             json!({"id": id, "text": text}),
         )
     }
@@ -110,7 +115,7 @@ impl Dashboard {
     fn decide(&self, id: &str, request: &str, origin: &str, decision: &Value) -> (u16, Value) {
         self.graphql(
             origin,
-            "mutation($id: String!, $request: String!, $decision: ApprovalDecision!) { decideApproval(id: $id, requestId: $request, decision: $decision) }",
+            "mutation($id: String!, $request: String!, $decision: ApprovalDecision!) { decideApproval(id: $id, requestId: $request, decision: $decision) { ... on ApprovalDecided { requestId } ... on OperationError { code message } } }",
             json!({"id": id, "request": request, "decision": {
                 "action": decision["Action"].as_str().unwrap().to_uppercase(),
                 "x": decision["X"], "y": decision["Y"], "text": decision["Text"],
@@ -123,7 +128,7 @@ impl Dashboard {
     }
 
     fn desktop(&self, id: &str) -> Option<Value> {
-        let (status, list) = self.graphql(&self.origin(), "{ desktops { Id: id Paused: paused PausedReason: pausedReason ResumePending: resumePending UserSeatIdle: userSeatIdle TakingOver: takingOver PendingNotes: pendingNotes PendingApproval: pendingApproval { Id: id Tool: tool Target: target { Application: application Window: window Role: role Name: name } Bounds: bounds { X: x Y: y Width: width Height: height } } } }", json!({}));
+        let (status, list) = self.graphql(&self.origin(), "{ desktops { Id: id Paused: paused PausedReason: pausedReason ResumePending: resumePending UserSeatIdle: userSeatIdle TakingOver: takingOver PendingNotes: pendingNotes OldestNoteSeconds: oldestNoteSeconds PendingApproval: pendingApproval { Id: id Tool: tool Reason: reason X: x Y: y ToX: toX ToY: toY Keys: keys Target: target { Application: application Window: window Role: role Name: name } Bounds: bounds { X: x Y: y Width: width Height: height } } } }", json!({}));
         assert_eq!(status, 200);
         list["data"]["desktops"]
             .as_array()
@@ -190,7 +195,7 @@ fn send_vnc(stream: &mut TcpStream, data: &[u8]) {
 }
 
 fn takeover(dashboard: &Dashboard, id: &str, action: &str, connection: &str) -> Value {
-    let body = json!({"query": format!("mutation($id: String!) {{ {action}(id: $id) {{ id ownsTakeover }} }}"), "variables": {"id": id}}).to_string();
+    let body = json!({"query": format!("mutation($id: String!) {{ {action}(id: $id) {{ ... on Desktop {{ id ownsTakeover }} ... on OperationError {{ code message }} }} }}"), "variables": {"id": id}}).to_string();
     let (status, response) = dashboard.send(&format!(
         "POST /api/graphql HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nX-Sellaite-Connection: {connection}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         dashboard.host, dashboard.origin(), body.len()
@@ -260,7 +265,7 @@ impl Drop for TempPathGuard {
 }
 
 fn fake_runtime_dir(name: &str, state: Option<Value>, age: Duration) -> TempPathGuard {
-    let dir = PathBuf::from("/tmp").join(name);
+    let dir = runtime_root().join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("sway.config"), "").unwrap();
     if let Some(state) = state {
@@ -325,6 +330,7 @@ fn the_user_seat_pauses_the_agent_and_the_dashboard_resumes_it() {
         status["structuredContent"],
         json!({
             "Id": id, "Width": 800, "Height": 600, "PauseReason": null,
+            "ApprovalTargets": info["ApprovalTargets"],
             "Services": {
                 "SwayRunning": true,
                 "ViewerRunning": true,
@@ -388,7 +394,11 @@ fn the_user_seat_pauses_the_agent_and_the_dashboard_resumes_it() {
         desktop["PausedReason"],
     );
     for (tool, arguments) in [
+        ("move", json!({"x": 1, "y": 1})),
         ("click", json!({"x": 1, "y": 1})),
+        ("drag", json!({"x": 1, "y": 1, "to_x": 9, "to_y": 9})),
+        ("scroll", json!({"x": 1, "y": 1, "dy": 1})),
+        ("launch", json!({"argv": ["true"]})),
         ("type", json!({"text": "x"})),
         ("key", json!({"keys": "Return"})),
     ] {
@@ -527,13 +537,35 @@ fn the_user_seat_pauses_the_agent_and_the_dashboard_resumes_it() {
         taken["data"]["takeOverDesktop"]["ownsTakeover"], true,
         "{taken}"
     );
-    assert!(takeover(&dashboard, &id, "takeOverDesktop", connection_b)["errors"].is_array());
-    assert!(takeover(&dashboard, &id, "giveBackDesktop", connection_b)["errors"].is_array());
-    assert!(
+    for action in ["takeOverDesktop", "giveBackDesktop"] {
+        let refused = takeover(&dashboard, &id, action, connection_b);
+        assert_eq!(
+            refused["data"][action]["code"], "TAKEOVER_CONFLICT",
+            "{refused}"
+        );
+    }
+    for (tool, arguments) in [
+        ("screenshot", json!({})),
+        ("wait_for_stable_screen", json!({})),
+    ] {
+        let (code, message) = mcp.error(tool, arguments);
+        assert_eq!(code, "TakenOver", "{tool}: {message}");
+    }
+    assert_eq!(
         dashboard
             .control("resumeDesktop", &id, &dashboard.origin())
-            .1["errors"]
-            .is_array()
+            .1["data"]["resumeDesktop"]["code"],
+        "TAKEOVER_CONFLICT"
+    );
+    let refused = sellaite()
+        .args(["desktop", "resume-desktop", "--desktop-id", &id])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(255), "{refused:?}");
+    assert_eq!(
+        dashboard.desktop(&id).unwrap()["TakingOver"],
+        true,
+        "the CLI ended the Take over"
     );
     let idle = || dashboard.desktop(&id).unwrap()["UserSeatIdle"] == true;
     wait_for("idle user seat", || idle().then_some(()));
@@ -752,7 +784,7 @@ fn notes_in(result: &Value) -> Vec<String> {
 }
 
 fn create_note(id: &str, text: &str) -> (i32, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_sellaite"))
+    let output = sellaite()
         .args(["desktop", "create-note", "--desktop-id", id, "--text", text])
         .output()
         .unwrap();
@@ -794,10 +826,17 @@ fn a_note_reaches_the_next_tool_call_of_its_desktop_once() {
     let (status, _) = dashboard.note(&id, "http://evil.example", "forged");
     assert_eq!(status, 403, "a note from a foreign Origin was accepted");
     let (_, result) = dashboard.note(&id, &dashboard.origin(), "  ");
-    assert!(
-        result["errors"].is_array(),
+    assert_eq!(
+        result["data"]["createNote"]["code"], "INVALID_ARGUMENT",
         "an empty note was accepted: {result}"
     );
+    let (_, result) = dashboard.note("Zz9999", &dashboard.origin(), "to nobody");
+    assert_eq!(
+        result["data"]["createNote"]["code"], "NO_SUCH_DESKTOP",
+        "{result}"
+    );
+    let waiting = dashboard.desktop(&id).unwrap();
+    assert!(waiting["OldestNoteSeconds"].as_u64().is_some(), "{waiting}");
     assert_eq!(create_note(&id, "").0, 252);
     assert_eq!(create_note("Zz9999", "to nobody").0, 254);
     assert_eq!(dashboard.desktop(&id).unwrap()["PendingNotes"], 3);
@@ -868,7 +907,7 @@ fn a_note_reaches_the_next_tool_call_of_its_desktop_once() {
 }
 
 fn create_note_from_stdin(id: &str, stdin: Stdio) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_sellaite"))
+    sellaite()
         .args(["desktop", "create-note", "--desktop-id", id])
         .args(["--text", "file:///dev/stdin"])
         .stdin(stdin)
@@ -1021,9 +1060,15 @@ fn risky_input_waits_for_the_matching_dashboard_decision() {
             403
         );
         let (_, stale) = dashboard.decide(id, "0", &origin, &decision);
-        assert!(stale["errors"].is_array(), "{stale}");
+        assert_eq!(
+            stale["data"]["decideApproval"]["code"], "APPROVAL_NOT_PENDING",
+            "{stale}"
+        );
         let (_, result) = dashboard.decide(id, request_id, &origin, &decision);
-        assert_eq!(result["data"]["decideApproval"], true, "{result}");
+        assert!(
+            result["data"]["decideApproval"]["requestId"].is_string(),
+            "{result}"
+        );
         let result = mcp.read_result(request);
         assert_eq!(result["content"][0]["text"], expected);
         assert!(dashboard.desktop(id).unwrap()["PendingApproval"].is_null());
@@ -1045,7 +1090,10 @@ fn risky_input_waits_for_the_matching_dashboard_decision() {
         &origin,
         &json!({"Action": "edit", "Text": "edited"}),
     );
-    assert_eq!(result["data"]["decideApproval"], true, "{result}");
+    assert!(
+        result["data"]["decideApproval"]["requestId"].is_string(),
+        "{result}"
+    );
     assert_eq!(
         mcp.read_result(request)["content"][0]["text"],
         "typed 6 characters"
@@ -1080,7 +1128,10 @@ fn risky_input_waits_for_the_matching_dashboard_decision() {
             &origin,
             &json!({"Action": "approve"}),
         );
-        assert_eq!(result["data"]["decideApproval"], true, "{result}");
+        assert!(
+            result["data"]["decideApproval"]["requestId"].is_string(),
+            "{result}"
+        );
         let discarded = mcp.read_result(request);
         assert!(is_error(&discarded), "{discarded}");
         assert_eq!(
@@ -1113,7 +1164,10 @@ fn risky_input_waits_for_the_matching_dashboard_decision() {
     );
     assert!(dashboard.desktop(id).unwrap()["PendingApproval"].is_null());
     let (_, late) = dashboard.decide(id, &cancelled_id, &origin, &json!({"Action": "approve"}));
-    assert!(late["errors"].is_array(), "{late}");
+    assert_eq!(
+        late["data"]["decideApproval"]["code"], "APPROVAL_NOT_PENDING",
+        "{late}"
+    );
     assert_eq!(
         dashboard.control("resumeDesktop", id, &origin).1["data"]["resumeDesktop"]["id"],
         id
@@ -1198,7 +1252,10 @@ fn a_send_button_in_an_x11_window_waits_for_approval() {
         assert_eq!(pending["Target"]["Name"], "Send");
         assert_eq!(pending["Bounds"], element["Bounds"]);
         let (_, result) = dashboard.decide(id, pending["Id"].as_str().unwrap(), &origin, &decision);
-        assert_eq!(result["data"]["decideApproval"], true, "{result}");
+        assert!(
+            result["data"]["decideApproval"]["requestId"].is_string(),
+            "{result}"
+        );
         let result = mcp.read_result(request);
         assert_eq!(result["content"][0]["text"], expected, "{result}");
         assert!(dashboard.desktop(id).unwrap()["PendingApproval"].is_null());
@@ -1290,7 +1347,14 @@ fn takeover_excludes_other_dashboards_and_recovers_after_crash_or_sigterm() {
         fixture.path().display(),
         std::env::var("PATH").unwrap()
     );
-    let mut mcp = Mcp::spawn_with_env([("PATH", path.as_str()), ("SELLAITE_ATSPI_LIBRARY", "")]);
+    // A dashboard of another test that starts in the same root would clear the
+    // orphaned takeover before this test sees it.
+    let root = new_root();
+    let mut mcp = Mcp::spawn_with_env([
+        ("PATH", path.as_str()),
+        ("SELLAITE_ATSPI_LIBRARY", ""),
+        ("SELLAITE_RUNTIME_ROOT", root.path().to_str().unwrap()),
+    ]);
     let info = mcp.call("start_desktop", json!({"width": 640, "height": 480}))["structuredContent"]
         .clone();
     let id = info["Id"].as_str().unwrap().to_string();
@@ -1302,8 +1366,8 @@ fn takeover_excludes_other_dashboards_and_recovers_after_crash_or_sigterm() {
     // With SELLAITE_ATSPI_LIBRARY="", AT-SPI probing must be skipped completely.
     mcp.call("click", json!({"x": 100, "y": 100}));
 
-    let dash_a = Dashboard::spawn();
-    let dash_b = Dashboard::spawn();
+    let dash_a = Dashboard::spawn_in(root.path());
+    let dash_b = Dashboard::spawn_in(root.path());
     wait_for("user seat idle", || {
         dash_a.desktop(&id).filter(|d| d["UserSeatIdle"] == true)
     });
@@ -1319,8 +1383,8 @@ fn takeover_excludes_other_dashboards_and_recovers_after_crash_or_sigterm() {
         "{taken}"
     );
     let blocked = takeover(&dash_b, &id, "takeOverDesktop", &conn_b);
-    assert!(
-        blocked["errors"].is_array(),
+    assert_eq!(
+        blocked["data"]["takeOverDesktop"]["code"], "TAKEOVER_CONFLICT",
         "second dashboard took over: {blocked}"
     );
 
@@ -1333,7 +1397,7 @@ fn takeover_excludes_other_dashboards_and_recovers_after_crash_or_sigterm() {
     );
 
     // Restarting a new dashboard clears the orphaned takeover into a safe paused state.
-    let mut dash_c = Dashboard::spawn();
+    let mut dash_c = Dashboard::spawn_in(root.path());
     let recovered = dash_c.desktop(&id).unwrap();
     assert_eq!(recovered["TakingOver"], false, "{recovered}");
     assert_eq!(recovered["Paused"], true, "{recovered}");
@@ -1406,7 +1470,7 @@ fn approval_times_out_and_cleans_up_pending_state() {
         ("PATH", path.as_str()),
         ("APPROVAL_TEST_TARGET", target.to_str().unwrap()),
         ("SELLAITE_ATSPI_LIBRARY", "fixture"),
-        ("SELLAITE_TEST_APPROVAL_TIMEOUT_MS", "500"),
+        ("SELLAITE_APPROVAL_TIMEOUT_MS", "500"),
     ]);
     let desktop = mcp.call("start_desktop", json!({}));
     let id = desktop["structuredContent"]["Id"].as_str().unwrap();
@@ -1429,8 +1493,10 @@ fn approval_times_out_and_cleans_up_pending_state() {
         "tools/call",
         json!({"name": "click", "arguments": {"x": 42, "y": 50, "intent": "send"}}),
     );
-    assert!(is_error(&timed_out), "{timed_out}");
-    assert_eq!(timed_out["content"][0]["text"], "approval timed out");
+    assert_eq!(
+        error_of(&timed_out),
+        ("ApprovalTimedOut".into(), "approval timed out".into())
+    );
     assert!(dashboard.desktop(id).unwrap()["PendingApproval"].is_null());
     assert!(!runtime_dir.join("approval.json").exists());
     let leftover_dirs = std::fs::read_dir(&runtime_dir)
@@ -1448,4 +1514,312 @@ fn approval_times_out_and_cleans_up_pending_state() {
     );
 
     mcp.call("stop_desktop", json!({}));
+}
+
+/// An approval fixture: a desktop with one foot window, and a stand-in for the
+/// AT-SPI2 lookup that prints the element for the point in `points`, or the
+/// default one, and exits with the status in `status` when there is one.
+struct Approvals {
+    fixture: tempfile::TempDir,
+    mcp: Mcp,
+    dashboard: Dashboard,
+    id: String,
+    swaysock: String,
+}
+
+impl Approvals {
+    fn start(env: &[(&str, &str)]) -> Self {
+        let fixture = tempfile::tempdir().unwrap();
+        let probe = fixture.path().join("timeout");
+        // $4 is the probe's source, $5 the desktop Id or --check, $6 the point.
+        std::fs::write(
+            &probe,
+            r#"#!/bin/sh
+[ "$5" = --check ] && exit 0
+cd "$APPROVAL_FIXTURE" || exit 1
+[ -f status ] && exit "$(cat status)"
+[ -n "$6" ] && [ -f "$6.json" ] && exec cat "$6.json"
+exec cat target.json
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = format!(
+            "{}:{}",
+            fixture.path().display(),
+            std::env::var("PATH").unwrap()
+        );
+        std::fs::write(fixture.path().join("target.json"), "null").unwrap();
+        let mut environment = vec![
+            ("PATH", path.as_str()),
+            ("APPROVAL_FIXTURE", fixture.path().to_str().unwrap()),
+            ("SELLAITE_ATSPI_LIBRARY", "fixture"),
+        ];
+        environment.extend(env);
+        let mut mcp = Mcp::spawn_with_env(environment);
+        let info = mcp.call("start_desktop", json!({"width": 640, "height": 480}));
+        let info = &info["structuredContent"];
+        assert_eq!(info["ApprovalTargets"], "Available", "{info}");
+        let id = info["Id"].as_str().unwrap().to_string();
+        let swaysock = info["Swaysock"].as_str().unwrap().to_string();
+        // Each line that arrives on the fifo moves the cursor and prints there.
+        let draw = fixture.path().join("draw");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&draw)
+                .status()
+                .unwrap()
+                .success()
+        );
+        mcp.call(
+            "launch",
+            json!({
+                "argv": [
+                    "foot", "--title=Approval fixture", "sh", "-c",
+                    format!("printf '\\033[?25l'; stty -echo; exec cat <> '{}'", draw.display())
+                ],
+                "wait_for_window": true,
+            }),
+        );
+        mcp.call("wait_for_stable_screen", json!({}));
+        Self {
+            fixture,
+            mcp,
+            dashboard: Dashboard::spawn(),
+            id,
+            swaysock,
+        }
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        std::fs::write(self.fixture.path().join(name), content).unwrap();
+    }
+
+    fn element(&self, name: &str, element: &Value) {
+        self.write(name, &element.to_string());
+    }
+
+    /// Prints a mark in the terminal at the end of a line of the screen.
+    fn draw_at_row(&self, row: u32) {
+        self.write("draw", &format!("\x1b[{row};1HCHANGED\n"));
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    fn ask(&mut self, tool: &str, arguments: Value) -> (u64, Value) {
+        let request = self.mcp.send_request(
+            "tools/call",
+            json!({"name": tool, "arguments": arguments.clone()}),
+        );
+        let pending = wait_for(&format!("the approval of {tool} {arguments}"), || {
+            let approval = self.dashboard.desktop(&self.id)?["PendingApproval"].clone();
+            approval.is_object().then_some(approval)
+        });
+        assert_eq!(pending["Tool"], tool);
+        (request, pending)
+    }
+
+    fn decide(&self, pending: &Value, decision: &Value) -> Value {
+        let id = pending["Id"].as_str().unwrap();
+        let origin = self.dashboard.origin();
+        let (_, result) = self.dashboard.decide(&self.id, id, &origin, decision);
+        result["data"]["decideApproval"].clone()
+    }
+
+    /// The first text of the tool's result after the decision.
+    fn outcome(&mut self, tool: &str, arguments: Value, action: &str) -> String {
+        let (request, pending) = self.ask(tool, arguments);
+        let decided = self.decide(&pending, &json!({"Action": action}));
+        assert_eq!(decided["requestId"], pending["Id"], "{decided}");
+        let result = self.mcp.read_result(request);
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+}
+
+fn button_at(name: &str, x: u32, y: u32) -> Value {
+    json!({
+        "Role": "push button", "Name": name,
+        "Bounds": {"X": x, "Y": y, "Width": 100, "Height": 40},
+    })
+}
+
+#[test]
+fn keys_and_drags_wait_for_approval_at_the_element_they_act_on() {
+    let mut test = Approvals::start(&[]);
+
+    // Return and space press the focused button; a letter does not.
+    test.element("target.json", &button_at("Send", 40, 40));
+    for keys in ["Return", "space", "ctrl+Return"] {
+        let (request, pending) = test.ask("key", json!({"keys": keys}));
+        assert_eq!(pending["Keys"], keys, "{pending}");
+        assert_eq!(pending["Target"]["Name"], "Send");
+        for edit in [
+            json!({"Action": "edit", "X": 1, "Y": 1}),
+            json!({"Action": "edit", "Text": "a"}),
+        ] {
+            assert_eq!(test.decide(&pending, &edit)["code"], "INVALID_ARGUMENT");
+        }
+        test.decide(&pending, &json!({"Action": "reject"}));
+        let (code, _) = error_of(&test.mcp.read_result(request));
+        assert_eq!(code, "ApprovalRejected", "{keys}");
+    }
+    for keys in ["a", "Down", "ctrl+l"] {
+        test.mcp.call("key", json!({"keys": keys}));
+    }
+
+    // In a text field, ctrl+Return submits and Return is a line break.
+    let mut field = button_at("Message", 40, 40);
+    field["Role"] = json!("text");
+    test.element("target.json", &field);
+    test.mcp.call("key", json!({"keys": "Return"}));
+    let submitted = test.outcome("key", json!({"keys": "ctrl+Return"}), "approve");
+    assert_eq!(submitted, "pressed ctrl+Return");
+
+    // A key for a password field is not shown.
+    field["Role"] = json!("password text");
+    test.element("target.json", &field);
+    let (request, pending) = test.ask("key", json!({"keys": "x"}));
+    assert!(pending["Keys"].is_null(), "{pending}");
+    test.decide(&pending, &json!({"Action": "approve"}));
+    assert_eq!(
+        test.mcp.read_result(request)["content"][0]["text"],
+        "pressed x"
+    );
+
+    // A declared intent of a key needs an approval too.
+    test.element("target.json", &button_at("OK", 40, 40));
+    test.mcp.call("key", json!({"keys": "Return"}));
+    let sent = test.outcome(
+        "key",
+        json!({"keys": "Return", "intent": "send"}),
+        "approve",
+    );
+    assert_eq!(sent, "pressed Return");
+
+    // A drag acts on the element under the point of the release.
+    let drag = json!({"x": 50, "y": 50, "to_x": 350, "to_y": 250});
+    test.mcp.call("drag", drag.clone());
+    test.element("350,250.json", &button_at("Submit order", 300, 230));
+    let (request, pending) = test.ask("drag", drag.clone());
+    assert_eq!(pending["Target"]["Name"], "Submit order", "{pending}");
+    assert_eq!(
+        [
+            &pending["X"],
+            &pending["Y"],
+            &pending["ToX"],
+            &pending["ToY"]
+        ],
+        [50, 50, 350, 250]
+    );
+    test.decide(&pending, &json!({"Action": "approve"}));
+    assert_eq!(
+        test.mcp.read_result(request)["content"][0]["text"],
+        "dragged from (50, 50) to (350, 250)"
+    );
+    // The element under the press point must stay the same as well.
+    let (request, pending) = test.ask("drag", drag);
+    test.element("target.json", &button_at("Other", 40, 40));
+    test.decide(&pending, &json!({"Action": "approve"}));
+    let (code, message) = error_of(&test.mcp.read_result(request));
+    assert_eq!(code, "TargetChanged", "{message}");
+
+    test.mcp.call("stop_desktop", json!({}));
+}
+
+#[test]
+fn an_approval_survives_changes_away_from_its_target() {
+    let mut test = Approvals::start(&[]);
+    test.element("target.json", &button_at("Send", 40, 40));
+    let click = json!({"x": 50, "y": 50});
+
+    let (request, pending) = test.ask("click", click.clone());
+    test.draw_at_row(20);
+    test.decide(&pending, &json!({"Action": "approve"}));
+    assert_eq!(
+        test.mcp.read_result(request)["content"][0]["text"],
+        "clicked at (50, 50)"
+    );
+
+    let (request, pending) = test.ask("click", click.clone());
+    for row in 1..8 {
+        test.draw_at_row(row);
+    }
+    test.decide(&pending, &json!({"Action": "approve"}));
+    let (code, message) = error_of(&test.mcp.read_result(request));
+    assert_eq!(code, "TargetChanged", "{message}");
+    assert!(message.contains("around the target"), "{message}");
+
+    // The client's cancellation withdraws the request without an answer.
+    let (request, pending) = test.ask("click", click);
+    test.mcp
+        .notify("notifications/cancelled", json!({"requestId": request}));
+    wait_for("the cancelled approval to go away", || {
+        test.dashboard.desktop(&test.id)?["PendingApproval"]
+            .is_null()
+            .then_some(())
+    });
+    let late = test.decide(&pending, &json!({"Action": "approve"}));
+    assert_eq!(late["code"], "APPROVAL_NOT_PENDING", "{late}");
+    assert_eq!(
+        test.mcp.call("wait", json!({"milliseconds": 0}))["content"][0]["text"],
+        "waited 0 ms"
+    );
+
+    test.mcp.call("stop_desktop", json!({}));
+}
+
+#[test]
+fn a_failed_target_lookup_follows_the_configured_policy() {
+    let click = json!({"x": 50, "y": 50});
+    let send = json!({"x": 50, "y": 50, "intent": "send"});
+
+    let mut test = Approvals::start(&[]);
+    for status in ["1", "124"] {
+        test.write("status", status);
+        test.mcp.call("click", click.clone());
+        let (code, _) = test.mcp.error("click", send.clone());
+        assert_eq!(code, "TargetUnavailable", "status {status}");
+    }
+    test.write("status", "78");
+    let (_, message) = test.mcp.error("click", click.clone());
+    assert!(message.contains("cannot load libatspi"), "{message}");
+    test.mcp.call("stop_desktop", json!({}));
+
+    let mut test = Approvals::start(&[("SELLAITE_APPROVAL_PROBE_FAILURE", "error")]);
+    test.mcp.call("click", click.clone());
+    test.write("status", "124");
+    let (code, message) = test.mcp.error("click", click.clone());
+    assert_eq!(code, "ProbeFailed", "{message}");
+    assert!(message.contains("timed out"), "{message}");
+    // Input that activates nothing needs no lookup.
+    test.mcp.call("key", json!({"keys": "Down"}));
+    test.mcp.call("move", json!({"x": 9, "y": 9}));
+    test.mcp.call("stop_desktop", json!({}));
+
+    let mut test = Approvals::start(&[("SELLAITE_APPROVAL_PROBE_FAILURE", "approve")]);
+    test.write("status", "1");
+    let (request, pending) = test.ask("click", click.clone());
+    assert_eq!(pending["Target"]["Application"], "foot", "{pending}");
+    assert_eq!(pending["Target"]["Name"], "", "{pending}");
+    assert!(pending["Bounds"].is_null(), "{pending}");
+    test.decide(&pending, &json!({"Action": "approve"}));
+    assert_eq!(
+        test.mcp.read_result(request)["content"][0]["text"],
+        "clicked at (50, 50)"
+    );
+    assert_eq!(
+        test.outcome("click", send, "approve"),
+        "clicked at (50, 50)"
+    );
+    // The window stands for the unknown element, so a resized window is a change.
+    let (request, pending) = test.ask("click", click);
+    let resized = Command::new("swaymsg")
+        .args(["-s", &test.swaysock, "floating enable, resize set 300 200"])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(resized.success());
+    test.decide(&pending, &json!({"Action": "approve"}));
+    let (code, message) = error_of(&test.mcp.read_result(request));
+    assert_eq!(code, "TargetChanged", "{message}");
+    test.mcp.call("stop_desktop", json!({}));
 }

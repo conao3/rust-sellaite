@@ -4,9 +4,24 @@ type Approval {
 	reason: String!
 	domain: String
 	target: Target!
-	bounds: Bounds!
+	"""
+	Absent when the element is unknown and the window stands for it
+	"""
+	bounds: Bounds
+	"""
+	Where the pointer presses
+	"""
 	x: Int
 	y: Int
+	"""
+	Where a drag releases the button
+	"""
+	toX: Int
+	toY: Int
+	"""
+	The chord of `key`, absent for password fields
+	"""
+	keys: String
 }
 
 enum ApprovalAction {
@@ -15,12 +30,18 @@ enum ApprovalAction {
 	EDIT
 }
 
+type ApprovalDecided {
+	requestId: String!
+}
+
 input ApprovalDecision {
 	action: ApprovalAction!
 	x: Int
 	y: Int
 	text: String
 }
+
+union ApprovalResult = ApprovalDecided | OperationError
 
 type Bounds {
 	x: Int!
@@ -41,16 +62,51 @@ type Desktop {
 	userSeatIdle: Boolean!
 	pendingApproval: Approval
 	pendingNotes: Int!
+	"""
+	How long the oldest pending note has waited for the agent's next tool call
+	"""
+	oldestNoteSeconds: Int
 	ownsTakeover: Boolean!
 }
 
+union DesktopResult = Desktop | OperationError
+
 type Mutation {
-	pauseDesktop(id: String!): Desktop!
-	resumeDesktop(id: String!): Desktop!
-	takeOverDesktop(id: String!): Desktop!
-	giveBackDesktop(id: String!): Desktop!
-	createNote(id: String!, text: String!): Desktop!
-	decideApproval(id: String!, requestId: String!, decision: ApprovalDecision!): Boolean!
+	pauseDesktop(id: String!): DesktopResult!
+	resumeDesktop(id: String!): DesktopResult!
+	takeOverDesktop(id: String!): DesktopResult!
+	giveBackDesktop(id: String!): DesktopResult!
+	createNote(id: String!, text: String!): DesktopResult!
+	decideApproval(id: String!, requestId: String!, decision: ApprovalDecision!): ApprovalResult!
+}
+
+type OperationError {
+	code: OperationErrorCode!
+	message: String!
+}
+
+enum OperationErrorCode {
+	"""
+	The Id, the text or the decision is not valid
+	"""
+	INVALID_ARGUMENT
+	"""
+	No running desktop has the Id
+	"""
+	NO_SUCH_DESKTOP
+	"""
+	Another connection controls the desktop, this connection cannot take or
+	give back control, or the desktop is taken over
+	"""
+	TAKEOVER_CONFLICT
+	"""
+	The approval was decided, cancelled or timed out
+	"""
+	APPROVAL_NOT_PENDING
+	"""
+	The dashboard could not carry out the operation
+	"""
+	FAILED
 }
 
 type Query {

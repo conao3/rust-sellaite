@@ -360,6 +360,17 @@ pub fn char_key(chars: &[char], c: char) -> Option<u32> {
     evdev_key(chars, c).map(|key| key + RESERVED as u32)
 }
 
+/// The control characters of `text` that no key types, each once. Only
+/// newline, tab, backspace and escape have a keysym.
+pub fn untypable(text: &str) -> Vec<char> {
+    let base = base();
+    let controls: Vec<char> = text
+        .chars()
+        .filter(|c| c.is_control() && !base.contains(c))
+        .collect();
+    slots(&controls)
+}
+
 fn keysym(c: char) -> String {
     match c {
         '\n' => "Return".to_string(),
@@ -417,6 +428,15 @@ fn render(keys: &[(String, Option<String>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_newline_tab_backspace_and_escape_are_typable_control_characters() {
+        assert_eq!(untypable("a\n\t\u{8}\u{1b}~\u{e9}\u{65e5}\u{301}"), []);
+        assert_eq!(
+            untypable("a\r\nb\r\0\u{7f}\u{85}"),
+            ['\r', '\0', '\u{7f}', '\u{85}']
+        );
+    }
 
     #[test]
     fn every_character_has_a_distinct_key() {

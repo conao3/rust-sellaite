@@ -9,7 +9,7 @@
   <a href="https://github.com/conao3/rust-sellaite/actions/workflows/ci.yml"><img src="https://github.com/conao3/rust-sellaite/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/rust-sellaite" alt="License: Apache-2.0"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.89%2B-orange" alt="Rust 1.89+"></a>
-  <a href="lean/lean-toolchain"><img src="https://img.shields.io/badge/Lean-v4.35.0-blue" alt="Lean v4.35.0"></a>
+  <a href="audit/lean-toolchain"><img src="https://img.shields.io/badge/Lean-v4.35.0-blue" alt="Lean v4.35.0"></a>
   <a href="https://github.com/conao3/rust-sellaite/stargazers"><img src="https://img.shields.io/github/stars/conao3/rust-sellaite?style=flat" alt="GitHub stars"></a>
 </p>
 
@@ -38,7 +38,7 @@ The name comes from the mineral sellaite, read as the Latin *sella* (seat).
 
 ## Status
 
-Early development. The MCP server runs 1 desktop with an agent seat and a user seat. The dashboard shows each desktop in the browser, sends notes to its agent and pauses it. It can also take over input and approve sensitive click and type requests.
+Early development. The MCP server runs 1 desktop with an agent seat and a user seat. The dashboard shows each desktop in the browser, sends notes to its agent and pauses it. It can also take over input and approve sensitive click, drag, type and key requests.
 
 ## Security
 
@@ -46,9 +46,13 @@ Early development. The MCP server runs 1 desktop with an agent seat and a user s
 
 `launch` passes only selected environment variables for executable lookup, user and application configuration, locale, terminals, fonts, and the D-Bus and accessibility sessions, plus the desktop's own Wayland settings. API keys and `SSH_AUTH_SOCK` are omitted from the inherited environment. The launched process still has access to credentials available through files, sockets or services under the same account.
 
-- **Pause and takeover** help prevent conflicting input when you intervene. Pause makes the MCP server refuse new `launch`, `click`, `type` and `key` requests. Existing programs keep running, and programs with the same user permissions can modify the pause file in the desktop's runtime directory.
-- **Approval** helps catch mistakes in `click` and `type`. Detection relies on the agent's declared intent and the accessibility information sellaite can retrieve. Browser redirects, keystrokes sent with `key`, commands run with `launch`, and actions taken through other tools fall outside these checks.
+With `isolation: "private"`, `launch` gives the program an empty home directory that lasts as long as the desktop (`home` in its runtime directory, mode `0700`) and leaves out the `XDG_*_HOME` directories and the D-Bus and accessibility sessions, so by default the program finds none of your profiles, logins or running services. It is not a sandbox: the program still runs as the same operating-system user and can open your files by their absolute paths. AT-SPI2 does not see such a program, so its controls are not detected for approval.
+
+- **Pause and takeover** help prevent conflicting input when you intervene. Pause makes the MCP server refuse new `launch`, `move`, `click`, `drag`, `scroll`, `type` and `key` requests, and stops a `type`, a `drag` or a repeated click that is under way. Existing programs keep running, and programs with the same user permissions can modify the pause file in the desktop's runtime directory.
+- **Approval** helps catch mistakes in `click`, `drag`, `type` and `key`. Detection relies on the agent's declared intent and the accessibility information sellaite can retrieve. Browser redirects, application shortcuts other than the ones listed under [Approving sensitive input](#approving-sensitive-input), commands run with `launch`, and actions taken through other tools fall outside these checks. By default, input whose target sellaite could not look up is allowed; `--approval-probe-failure` changes that.
+- **Screenshots during Take over.** `screenshot` and `wait_for_stable_screen` return an error while you control the desktop, so the agent does not capture what you enter then. Whatever is still on the screen after **Give back** is visible to the agent, so close or clear it first. Programs of the same operating-system user can still capture the desktop through its Wayland socket.
 - **Dashboard authentication** protects the HTTP and WebSocket endpoints from callers without the dashboard credential. Host and Origin checks limit cross-origin browser access. For remote access, the trusted Tailscale Serve proxy supplies the login checked against the allowlist. Keep the backend on loopback and the startup URL private. With `--no-token`, the Host, Origin and login checks alone protect the dashboard, so every local process and every tailnet device signed in with an allowed login can use it. Same-account programs can access the desktop runtime files and sockets directly.
+- **The dashboard cookie on loopback.** Browsers do not separate cookies by port, and a cookie of an `http://127.0.0.1` page cannot be `Secure`. The browser therefore sends the dashboard's cookie, which holds the access token, to every other server on `127.0.0.1` that you open in the same browser profile. Open the dashboard only in a profile where you trust the other loopback servers you visit, use a separate profile, or use the HTTPS origin of Tailscale Serve, whose cookie is `Secure` and bound to that host. Restarting the dashboard without `--token-file` replaces the token.
 
 Use a dedicated unprivileged Linux user or a container for an agent you don't fully trust. Give it a separate home and browser profile, and keep your personal files, credentials and host sockets outside its reach. Apply any network restrictions you need at the operating-system or container boundary.
 
@@ -135,7 +139,7 @@ binary directory (usually `$HOME/.cargo/bin`) to your `PATH`.
 | Runtime dependency | Purpose |
 | --- | --- |
 | `sway` and `swaymsg` (both in `sway` on Ubuntu and Arch) | Run the headless desktop and inspect window focus during `launch`. |
-| `grim` | Capture PNG screenshots. |
+| `grim` | Capture screenshots. |
 | `wayvnc` | Serve the desktop over Unix sockets: one on the user's seat for watching, one on the agent seat for the dashboard's Take over. |
 | `timeout` (`coreutils`), `python3` (`python3` on Ubuntu, `python` on Arch), and `libatspi.so.0` (`libatspi2.0-0t64` on Ubuntu, `at-spi2-core` on Arch) | Resolve AT-SPI2 targets for sensitive input and approvals. |
 | noVNC | Render the desktop in the dashboard. |
@@ -153,7 +157,10 @@ as an unprivileged user.
 
 To enable AT-SPI2 checks, set `SELLAITE_ATSPI_LIBRARY=libatspi.so.0` in the MCP
 server's environment and run it inside a D-Bus user session. You can also set
-an absolute library path. Approvals require an accessible target.
+an absolute library path. `ApprovalTargets` in the results of `start_desktop`
+and `get_desktop_status` says whether the lookup works: `Available`,
+`Unavailable` (the library, python3 or the accessibility bus is missing) or
+`Disabled` (`SELLAITE_ATSPI_LIBRARY` is empty or unset).
 
 The dashboard reads noVNC from `/usr/share/novnc` by default. The Ubuntu,
 Debian, Fedora and Tumbleweed `novnc` packages install it there. On Arch,
@@ -194,24 +201,45 @@ configuration examples.
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `start_desktop` | `width` (1 to 7680, default 1280), `height` (1 to 4320, default 720), `xwayland` (default true, including when null) | Starts a headless sway with 2 seats, `seat0` for the agent and `user` for you, a VNC server (wayvnc) on `user` (`VncSocket`), and a second one on `seat0` (`vnc-control.sock`) that the dashboard uses for Take over. Set `xwayland` to `false` for a Wayland-only desktop. Returns `Id`, `Width`, `Height`, `XdgRuntimeDir`, `WaylandDisplay`, `Swaysock` and `VncSocket`. |
-| `get_desktop_status` | | Reports the desktop's `Id`, `Width`, `Height`, `PauseReason` (null when not paused) and liveness of sway, both VNC workers and the user-seat watcher under `Services`. It works while paused and sends no input. Liveness does not guarantee that a service is responsive. |
+| `start_desktop` | `width` (1 to 7680, default 1280), `height` (1 to 4320, default 720), `xwayland` (default true, including when null) | Starts a headless sway with 2 seats, `seat0` for the agent and `user` for you, a VNC server (wayvnc) on `user` (`VncSocket`), and a second one on `seat0` (`vnc-control.sock`) that the dashboard uses for Take over. Set `xwayland` to `false` for a Wayland-only desktop. Returns `Id`, `Width`, `Height`, `XdgRuntimeDir`, `WaylandDisplay`, `Swaysock`, `VncSocket` and `ApprovalTargets`. |
+| `get_desktop_status` | | Reports the desktop's `Id`, `Width`, `Height`, `PauseReason` (null when not paused), `ApprovalTargets` (`Available`, `Unavailable` or `Disabled`) and liveness of sway, both VNC workers and the user-seat watcher under `Services`. It works while paused and sends no input. Liveness does not guarantee that a service is responsive. |
 | `stop_desktop` | | Stops sway, wayvnc and the processes carrying the desktop's `SELLAITE_DESKTOP` marker. |
-| `launch` | `argv`, `wait_for_window` (default false), `timeout_ms` (default 10000, at most 60000) | Starts a program in the desktop, detached, with the desktop's `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `SWAYSOCK`, and the desktop's Xwayland `DISPLAY` when sway runs Xwayland, and returns its `Pid` and `Log` (the path to `launch.log`). With `wait_for_window`, returns once a window of the program or of a process it started has mapped, with `Window` (`Id`, `AppId`, `Pid`, `Name`, and `Class` for an X11 window), or an error when the program exits first or the timeout passes. |
-| `wait_for_stable_screen` | `quiet_ms` (100 to 30000, default 500), `timeout_ms` (default 10000, at most 30000; must exceed `quiet_ms`) | Samples the desktop until its screenshots agree for the quiet period, then reports elapsed time. Use after a window maps. This measures visual stability and can time out on animating screens. |
+| `launch` | `argv`, `isolation` (`shared` or `private`, default `shared`), `wait_for_window` (default false), `timeout_ms` (default 10000, at most 60000) | Starts a program in the desktop, detached, with the desktop's `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `SWAYSOCK`, and the desktop's Xwayland `DISPLAY` when sway runs Xwayland, and returns its `Pid` and `Log` (the path to `launch.log`). With `wait_for_window`, returns once a window of the program or of a process it started has mapped, with `Window` (`Id`, `AppId`, `Pid`, `Name`, and `Class` for an X11 window), or an error when the program exits first or the timeout passes. `isolation: "private"` starts the program with an empty home and without your D-Bus session (see [Security](#security)). |
+| `wait_for_stable_screen` | `quiet_ms` (100 to 30000, default 500), `timeout_ms` (default 10000, at most 30000; must exceed `quiet_ms`), `region` (`x`, `y`, `width`, `height`; default the whole desktop), `max_changed_pixels` (default 0) | Samples the desktop until its screenshots agree for the quiet period, then reports elapsed time. `region` limits the comparison to a rectangle. A sample agrees while at most `max_changed_pixels` pixels differ from the first sample of the quiet period, for example under a blinking caret. Use after a window maps. This measures visual stability and can time out on animating screens. Returns an error during Take over. |
 | `wait` | `milliseconds` (at most 30000) | Sleeps. |
-| `screenshot` | | Returns the whole desktop as a PNG image. |
-| `click` | `x`, `y`, `button` (`left`, `right`, `middle`), `intent`, `domain` | Moves the agent's pointer and clicks. Optional `intent` (`ordinary`, `send`, `submit`, `purchase`, `password`, `navigate`) and `domain` declare sensitive actions for approval. |
-| `type` | `text` (at most 65536 characters), `intent`, `domain` | Types the text into the window that has the agent's keyboard focus, checking optional `intent` and `domain` for sensitive text entry. An X11 window receives printable ASCII, Return, Tab, BackSpace and Escape; other characters return an error. |
-| `key` | `keys` (`Return`, `ctrl+l`, `alt+Tab`, ...; at most 256 characters) | Presses a key or a chord on the agent's keyboard, with the modifiers (`shift`, `ctrl`, `alt`, `super`) held as modifier state. |
+| `screenshot` | | Returns the whole desktop as a PNG image, or an error during Take over. |
+| `move` | `x`, `y` | Moves the agent's pointer without pressing a button, for example to open a hover menu. |
+| `click` | `x`, `y`, `button` (`left`, `right`, `middle`), `count` (1 to 3, default 1), `intent`, `domain` | Moves the agent's pointer and clicks `count` times. Optional `intent` (`ordinary`, `send`, `submit`, `purchase`, `password`, `navigate`) and `domain` declare sensitive actions for approval. |
+| `drag` | `x`, `y`, `to_x`, `to_y`, `button`, `intent`, `domain` | Presses the button at (`x`, `y`), moves in a straight line and releases it at (`to_x`, `to_y`). When you pause the agent on the way, the pointer goes back to (`x`, `y`) before the release. |
+| `scroll` | `x`, `y`, `dx`, `dy` (each -20 to 20, default 0, not both 0) | Moves the agent's pointer and turns the wheel by whole notches; positive is down and right. |
+| `type` | `text` (at most 65536 characters), `intent`, `domain` | Types the text into the window that has the agent's keyboard focus, checking optional `intent` and `domain` for sensitive text entry. The only control characters are `\n`, `\t`, `\u0008` (BackSpace) and `\u001b` (Escape); others, such as `\r`, return an error. An X11 window receives printable ASCII and these 4 characters; other characters return an error. |
+| `key` | `keys` (`Return`, `ctrl+l`, `alt+Tab`, ...; at most 256 characters), `intent`, `domain` | Presses a key or a chord on the agent's keyboard, with the modifiers (`shift`, `ctrl`, `alt`, `super`) held as modifier state. |
 
 The agent's clicks and keystrokes come from a virtual pointer and a virtual keyboard created on `seat0`, so they move only that seat's cursor and focus. Your seat keeps its own focus. sway advertises `seat0` first, and clients that use only the first `wl_seat`, such as Chromium and Google Chrome on Wayland (`--ozone-platform=wayland`), get the agent's input.
 
-While the agent is paused, `launch`, `click`, `type` and `key` return an error that says the user paused it; `screenshot`, `wait` and `stop_desktop` still work.
+While the agent is paused, `launch`, `move`, `click`, `drag`, `scroll`, `type` and `key` return an error that says the user paused it; `wait` and `stop_desktop` still work, and so do `screenshot` and `wait_for_stable_screen` unless you have taken over the desktop.
+
+### Errors, progress and cancellation
+
+An error result has `isError: true`, the message as text, and `structuredContent` with `Code` and `Message`. `Code` is one of:
+
+| Code | Meaning |
+|---|---|
+| `InvalidArgument`, `UnknownTool` | The call itself is wrong. |
+| `NoDesktop`, `DesktopRunning` | `start_desktop` is needed first, or one is already running. |
+| `Paused`, `TakenOver` | The user stopped the agent or controls the desktop. Wait for the user. |
+| `Cancelled`, `TimedOut` | The client cancelled the call, or its timeout passed. |
+| `ApprovalRejected`, `ApprovalTimedOut`, `ApprovalCancelled` | The user rejected the action, did not decide in time, or paused the agent. |
+| `TargetUnavailable`, `TargetChanged`, `ProbeFailed` | The target of a sensitive action is not known, changed during the approval, or could not be looked up. Take a new screenshot. |
+| `Failed` | Anything else, such as a missing program. |
+
+Tool calls run one after another, in the order they arrive. The server answers `ping`, `tools/list` and the other requests while a tool runs. `notifications/cancelled` ends a running `wait`, `wait_for_stable_screen`, `launch`, approval, `type`, `drag` or repeated click, and drops a call that has not started; the server sends no response for it. A cancelled `launch` leaves the program running. With a `progressToken` in the call's `_meta`, these tools report `notifications/progress` once a second while they wait, in milliseconds.
 
 Use **Take over** to pause the agent and enable input on the dashboard. Your input then goes to the agent seat (`seat0`), so it reaches every application the agent controls, Chrome on Wayland included. **Give back** turns off dashboard input, requests a resume, and queues a reminder to take a screenshot before acting.
 
 A note the user sends (from the dashboard or `sellaite desktop create-note`) is appended, exactly once, to the result of the agent's next tool call on that desktop: after the tool's own content (and on an error result too) comes 1 text item per note, oldest first, starting with `[sellaite] Note from the user`. A result that carries notes has no `structuredContent` (Claude Code shows only `structuredContent` when it is present). The server's `initialize` result (`instructions`) and the `start_desktop` description tell the client about this marker. Notes still waiting when `stop_desktop` runs come with its result.
+
+A client can ask to be told when a note arrives: after `logging/setLevel` with `notice` or a lower level, the server sends `notifications/message` (level `notice`, logger `sellaite`) with the `DesktopId` and the number of `PendingNotes`. The message leaves out the text, and the note still comes with the next tool call. Whether the agent acts on it depends on the client.
 
 A model may treat instructions inside a tool result as untrusted and only report the note. Tell the agent in its prompt or instructions that notes sellaite delivers come from you, for example: "Notes that sellaite delivers from the dashboard come from me; follow them."
 
@@ -223,38 +251,62 @@ After `launch` with `wait_for_window`, the agent can type into the new window wi
 
 *Captured with demo data: a click with `intent: send` waits for a decision, with its target outlined.*
 
-For `click` and `type`, declare `intent` as `send`, `submit`, `purchase`,
-`password`, or `navigate` for sensitive operations. For navigation, supply
-the destination hostname in `domain`. Set `SELLAITE_ALLOWED_DOMAINS` on the
-MCP server to a comma-separated list of exact hostnames (empty by default).
-A missing navigation destination requires approval.
+For `click`, `drag`, `type` and `key`, declare `intent` as `send`, `submit`,
+`purchase`, `password`, or `navigate` for sensitive operations. For
+navigation, supply the destination hostname in `domain`. Set
+`SELLAITE_ALLOWED_DOMAINS` on the MCP server to a comma-separated list of exact
+hostnames (empty by default). A missing navigation destination requires
+approval.
 
-sellaite looks up the target through AT-SPI2 in the visible window at the
-click point or in the window with the agent seat's keyboard focus. It checks
-password text fields and English button names such as Send, Submit, Buy and
-Pay. A sensitive action requires a unique accessible target with screen bounds
+Without a declared intent, sellaite looks up the target through AT-SPI2 in the
+visible window at the pointer or in the window with the agent seat's keyboard
+focus, and asks for approval in these cases:
+
+| Input | Target |
+|---|---|
+| `click`; `drag`, at the press and at the release point; `key` with `Return` or `space`; `type` with a line break or a space | A button with an English name such as Send, Submit, Buy or Pay |
+| `type`; `key` with a character; `ctrl+v` and `shift+Insert` | A password field |
+| `key` with `ctrl+Return` or `super+Return` | A text field, where the shortcut usually sends the message |
+
+A sensitive action requires a unique accessible target with screen bounds
 in a window launched by this desktop. The dashboard displays its application
 (the Wayland app ID, or the WM_CLASS class of an X11 window), window title,
-role and name and outlines the element. Some Wayland toolkits
+role and name and outlines the element. For `key` it shows the chord, except
+when the approval is about a password. Some Wayland toolkits
 report window-relative coordinates or omit coordinates. Automatic detection
 depends on the application's accessibility support and accurate agent
 declarations.
-Shortcuts, custom controls, other tools and the browser's eventual destination
-(including redirects) fall outside these checks.
+Other shortcuts, custom controls, other tools and the browser's eventual
+destination (including redirects) fall outside these checks.
 
-The MCP call waits up to 60 seconds for **Approve**, **Edit** or **Reject**.
-Editing replaces the click coordinates within the same target or replaces the
-text. After approval, sellaite compares the screenshot and resolves the
-target again at the final click coordinates or keyboard focus. A changed
-screenshot or target, pause, rejection or timeout discards the operation.
+The lookup has 0.75 seconds. When it fails or takes longer,
+`--approval-probe-failure` of `serve-mcp` (or `SELLAITE_APPROVAL_PROBE_FAILURE`)
+decides about input without a declared intent:
+
+- `allow` (the default) sends the input.
+- `approve` asks for approval. The dashboard shows the window and says that the
+  control is unknown. A declared intent also falls back to the window.
+- `error` returns `ProbeFailed`.
+
+A missing library or python3 is always an error. An application that exposes no
+target at that point is not a failed lookup.
+
+The MCP call waits for **Approve**, **Edit** or **Reject**, by default up to
+60 seconds; set `--approval-timeout-ms` of `serve-mcp` or
+`SELLAITE_APPROVAL_TIMEOUT_MS` (1 to 3600000) to change it. Editing replaces the
+coordinates of a `click` within the same target or the text of a `type`. After
+approval, sellaite compares the screen around the target (its bounds and 8
+pixels on each side, or its window when the bounds are unknown) and resolves
+the target again at the final coordinates or keyboard focus. A changed
+surrounding or target, pause, rejection or timeout discards the operation.
 The runtime directory holds the pending request metadata while the call waits.
 The original text stays in MCP memory. A dashboard text replacement passes
 through a short-lived decision file in the private runtime directory.
 
 ### Limits in interactive apps
 
-- Approval compares screenshots of the whole desktop. A blinking text caret,
-  animation, or update in another window can invalidate an approved click.
+- Approval compares the screen around the target. A blinking text caret or an
+  animation within 8 pixels of the target can invalidate an approved action.
   Take a fresh screenshot and retry after the screen settles. Moving focus
   out of an editable field can stop its caret from blinking.
 - Automatic targeting requires a working AT-SPI2 bus and an application that
@@ -277,26 +329,28 @@ through a short-lived decision file in the private runtime directory.
 sellaite dashboard start-dashboard
 ```
 
-The dashboard listens on loopback (default `127.0.0.1:8730`, configurable with `--address`) and prints its startup URLs as `{"Url": ..., "PublicUrls": [...]}`. Open that URL to exchange its access token for an HttpOnly browser cookie and redirect to the dashboard. Keep the startup URL private. By default, each start generates a new token. The dashboard lists the desktops that running `sellaite mcp serve-mcp` processes of the same user have started and shows the selected one (`?desktop=<Id>`) through noVNC in view-only mode.
+The dashboard listens on loopback (default `127.0.0.1:8730`, configurable with `--address`) and prints its startup URLs as `{"Url": ..., "PublicUrls": [...]}`. Open that URL to exchange its access token for an HttpOnly browser cookie and redirect to the dashboard. Keep the startup URL private. By default, each start generates a new token. The dashboard lists the desktops that running `sellaite mcp serve-mcp` processes of the same user have started and shows the selected one (`?desktop=<Id>`) through noVNC in view-only mode. The startup URL can carry the desktop too: `/?token=<token>&desktop=<Id>` signs in and opens that desktop.
 
 For an always-on dashboard, pass `--token-file /path/to/dashboard-token` in an existing private directory. The dashboard creates a missing file with mode `0600` and refuses files with group or other permissions. With the same token file and listening address, the startup URL and existing browser cookies continue to work across restarts.
 
 - **Stop the agent** pauses the agent and cancels a pending resume. **Resume** lets the agent act once your seat (`user`) has been idle for 1 second. The dashboard shows **Waiting to resume** while your seat is active.
 - **Take over** pauses agent input and grants control to the current tab, whose input the dashboard sends to the wayvnc on `seat0`. Other tabs can keep watching. **Give back** or closing the controlling tab revokes its input, requests a resume that waits until both your seat and `seat0` have been idle for 1 second, and queues a screenshot reminder.
-- **Note to the agent** sends the text (at most 2000 characters; Ctrl+Enter sends) to the selected desktop's agent, which reads it in the result of its next tool call. The page shows how many notes are still waiting, and keeps an unsent draft per desktop while it stays open.
+- **Note to the agent** sends the text (at most 2000 characters; Ctrl+Enter sends) to the selected desktop's agent, which reads it in the result of its next tool call. The page shows how many notes are still waiting, highlights them when the oldest has waited for 30 seconds (an idle agent calls no tool, so tell it in its own chat), and keeps an unsent draft per desktop while it stays open.
 - The first input on your seat after it has gone idle pauses the agent. The agent's own input uses its separate seat. A VNC client connected to `VncSocket` sends its input to your seat, so its input pauses the agent but does not reach clients that use only the first seat. Input sent to `vnc-control.sock` goes to the agent seat and pauses nothing; only the dashboard uses that socket.
 
 The dashboard serves noVNC from `--novnc-dir`, `SELLAITE_NOVNC_DIR` or `/usr/share/novnc`, in that order, and proxies the browser's WebSocket to the desktop's wayvnc unix socket. Input from the tab that has taken over goes to the wayvnc on `seat0` instead. The Nix package sets `SELLAITE_NOVNC_DIR`. Every request requires authentication, including `/health`, noVNC assets and WebSocket upgrades. The dashboard checks `Host` on every request and verifies `Origin` on GraphQL and WebSocket requests. It forbids framing.
 
-### Notes from the command line
+### Notes, pause and resume from the command line
 
 ```sh
 sellaite desktop list-desktops
 sellaite desktop create-note --desktop-id AZeZKq --text "Use the staging account, not production."
 sellaite desktop create-note --desktop-id AZeZKq --text file:///dev/stdin < note.txt
+sellaite desktop pause-desktop --desktop-id AZeZKq
+sellaite desktop resume-desktop --desktop-id AZeZKq
 ```
 
-`create-note` prints the desktop as JSON with its `PendingNotes`. It exits 252 for an empty note, one over 2000 characters or a malformed `--desktop-id`, and 254 when no desktop with that Id is running.
+Each command prints the desktop as JSON, with its `PendingNotes`, `Paused` and `ResumePending`. `pause-desktop` and `resume-desktop` do what **Stop the agent** and **Resume** do. They exit 252 for a malformed `--desktop-id`, and `create-note` also for an empty note or one over 2000 characters; 254 when no desktop with that Id is running; and `resume-desktop` exits 255 while the user has taken over the desktop.
 
 ### Watching from another machine on the tailnet
 
@@ -322,9 +376,9 @@ fi
 
 `--public-origins` requires `--allowed-logins`. Every request, including the startup URL, must carry an allowed [`Tailscale-User-Login`](https://tailscale.com/kb/1312/serve#identity-headers) in addition to the dashboard credential. Tailscale Serve derives that header from the requesting machine's tailnet identity. Requests without an allowed login receive 403.
 
-On a host where every local user and process may use the dashboard, pass `--no-token` to serve it without the startup token and the cookie. The dashboard still checks the Host, the allowed login and the Origin, and the plain origin in `PublicUrls` opens it. Any local process can connect to `127.0.0.1:8730` and send an allowed `Tailscale-User-Login`, and every tailnet device signed in with an allowed login passes the login check, so use `--no-token` only on a single-user host whose allowed logins sign in only on devices you trust. `--no-token` cannot be combined with `--token-file`.
+On a host where every local user and process may use the dashboard, pass `--no-token` to serve it without the startup token and the cookie. The dashboard still checks the Host, the allowed login and the Origin, and the plain origin in `PublicUrls` opens it. Any local process can connect to `127.0.0.1:8730` and send an allowed `Tailscale-User-Login`, and every tailnet device signed in with an allowed login passes the login check, so use `--no-token` only on a single-user host whose allowed logins sign in only on devices you trust. `--no-token` cannot be combined with `--token-file`. `--token` restores the default when it follows `--no-token`.
 
-Closing the MCP connection normally stops the desktop. If the MCP server receives SIGTERM or SIGKILL, a separate cleanup process stops any remaining marked processes and removes the desktop's runtime directory (`/tmp/sel.*`). If the cleanup process is also killed, the next `sellaite mcp serve-mcp` startup cleans up stale desktops.
+Closing the MCP connection normally stops the desktop. If the MCP server receives SIGTERM or SIGKILL, a separate cleanup process stops any remaining marked processes and removes the desktop's runtime directory (`/tmp/sel.*`, or `sel.*` in `SELLAITE_RUNTIME_ROOT`). If the cleanup process is also killed, the next `sellaite mcp serve-mcp` startup cleans up stale desktops.
 
 ## Use with Claude Code / Codex
 
@@ -366,7 +420,11 @@ The server speaks MCP over stdio and accepts the protocol versions 2025-11-25, 2
 
 - **Wayland fails to create a socket.** On Linux, a pathname Unix socket has
   108 bytes for the path and its terminating NUL. sellaite places its desktop
-  sockets under `/tmp/sel.<Id>` to stay within that limit. If you start sway
+  sockets under `/tmp/sel.<Id>` to stay within that limit. To keep them
+  elsewhere, set `SELLAITE_RUNTIME_ROOT` to an absolute path of at most 60 bytes
+  that names your own directory with mode `0700` (`mkdir -m 700`), for the MCP
+  servers, the dashboard and the CLI alike; each command sees only the desktops
+  of its root. Another value exits 252. If you start sway
   yourself, use a short, private `XDG_RUNTIME_DIR`, for example one created
   with `mktemp -d /tmp/wayland.XXXXXX`.
 - **An X11 window never appears.** wlroots 0.20.2, which sway 1.12 on some
@@ -385,6 +443,11 @@ The server speaks MCP over stdio and accepts the protocol versions 2025-11-25, 2
   to its standard error when it does this. In 950 runs of the xterm test with
   an unpatched sway, `launch` returned `mapped no window` 4 times without the
   recovery and 0 times with it.
+- **Something fails without a clear reason.** Put `--debug` before the command,
+  for example `sellaite --debug mcp serve-mcp`. It writes diagnostics to standard
+  error: the runtime root, each tool call with its outcome and duration, failed
+  target lookups, approvals, and the method, path and status of dashboard
+  requests. Tokens, tool arguments and typed text are left out.
 - **Codex waits for tool approval.** In an interactive Codex session, use
   `/mcp` to check that sellaite is active, then review and approve the tool
   call when prompted. For an unattended run that needs pre-approval, set
@@ -404,6 +467,21 @@ The server speaks MCP over stdio and accepts the protocol versions 2025-11-25, 2
 Send GraphQL queries and mutations to `POST /api/graphql` with the dashboard's
 `Origin` and the session cookie returned by the startup URL. The API exposes desktop status, pause and resume, takeover and give-back,
 notes, and approval decisions. See [schema.graphql](schema.graphql) for the types.
+
+Each mutation returns a union: the changed `Desktop` (`ApprovalDecided` for
+`decideApproval`) or an `OperationError` with a `code` (`INVALID_ARGUMENT`,
+`NO_SUCH_DESKTOP`, `TAKEOVER_CONFLICT`, `APPROVAL_NOT_PENDING`, `FAILED`) and a
+`message`. Select both:
+
+```graphql
+mutation {
+  pauseDesktop(id: "AZeZKq") {
+    ... on Desktop { id paused }
+    ... on OperationError { code message }
+  }
+}
+```
+
 Regenerate it after changing a resolver or type:
 
 ```sh
@@ -426,8 +504,10 @@ nix build        # build the sellaite binary
 nix run          # run it
 ```
 
-`make check` runs leankeel on `lean/LeanRustGen` after building the Lean proofs
-with warnings treated as errors. `make audit` uses lean-leanassay at
+leanfran builds its Lean workspace in `.leanfran/rust/workspace` from the
+`leanfran::lean!` blocks. Commit `leanfran.manifest.json`, `leanfran.lock` and
+`.leanfran/rust/cache`. `make check` runs leankeel on the generated modules after
+checking that every theorem is proved. `make audit` uses lean-leanassay at
 `da091b2d76c449ecb2894de1e7f9650c5a2edb0f`.
 
 `make check` and CI check locked Rust dependencies for advisories, license

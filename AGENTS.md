@@ -13,7 +13,8 @@ user's cursor or focus. See `README.md` for the goal.
   proof hygiene, generated files and the exported schema, then runs
   `cargo test`. CI runs `nix develop --command make check`,
   `nix develop --command make audit` and `nix build`.
-- `make audit` runs `lake -d audit build --wfail` with lean-leanassay at
+- `make audit` updates the Lean workspace (`leanfran --lang rust sync`) and
+  runs `lake -d audit build --wfail` with lean-leanassay at
   `da091b2d76c449ecb2894de1e7f9650c5a2edb0f`. Run it after changing a
   generated function or a theorem.
 - `make format` formats every file with treefmt (`nixfmt`, `rustfmt`).
@@ -23,13 +24,16 @@ user's cursor or focus. See `README.md` for the goal.
 ## Lean and Rust
 
 - Deterministic logic is defined in Lean inside `leanfran::lean!` blocks and
-  generated to Rust by `leanfran-build` (`build.rs`). Today that is the
-  keymap layout of `type` (`src/keymap.rs`) and the chord of `key`
-  (`src/chord.rs`); seat and desktop state
-  transitions, input validation and geometry go to Lean as they grow beyond
-  the single bounds check in `SeatInput::click`. The generated sources are cached in
-  `.leanfran/cache/` and the Lean package in `lean/`; commit both. The Nix
-  build sets `LEANFRAN_OFFLINE=1` and uses the cache only.
+  generated to Rust by `leanfran-build` (`build.rs`): the keymap layout of
+  `type` (`src/keymap.rs`), the chord of `key` (`src/chord.rs`), the bounds,
+  regions and drag path (`src/geometry.rs`), the pause state machine
+  (`src/pause.rs`) and the approval policy (`src/policy.rs`). Commit
+  `leanfran.manifest.json`, `leanfran.lock` and the generated sources in
+  `.leanfran/rust/cache/`. The Lean workspace `.leanfran/rust/workspace` is
+  built from the blocks and ignored by git. After changing a block, run
+  `leanfran --lang rust check --require proved`, which also writes
+  `leanfran.lock`; `sync` leaves the lock as it is. A build without Lean, such
+  as `nix build` and `cargo install`, uses the cache.
 - Rust owns process management (sway, wayvnc, and the programs of `launch`,
   which `src/launch.rs` finds by `SELLAITE_DESKTOP=<Id>` in `/proc/<pid>/environ`,
   waits for through sway IPC window events, and gives the Xwayland `DISPLAY`
@@ -38,9 +42,13 @@ user's cursor or focus. See `README.md` for the goal.
   (virtual pointer and keyboard, screen capture, the ext-idle-notify-v1 watcher
   of both seats), the MCP server, the dashboard (HTTP, the WebSocket proxy to
   wayvnc), and the CLI (`clap`).
-- Pause state lives in the desktop's runtime directory. MCP input tools refuse
-  while `paused` exists or the user has taken over. `src/runtime.rs` serializes
-  pause and idle updates across the dashboard and MCP processes with a file lock.
+- Pause state lives in the desktop's runtime directory. The input tools and
+  `launch` refuse while `paused` exists or the user has taken over.
+  `runtime::transition` reads the files into a `pause::State`, applies
+  `pause::step` and writes the changed files back, under a file lock that the
+  dashboard, the CLI and the MCP processes share. `paused` holds
+  `{"Reason", "ResumePending"}`; a file with other content counts as paused,
+  with the content as the reason.
 - Notes are a file queue in the same way: `runtime::add_note` writes each note
   to `notes/.<name>.tmp` and renames it to `notes/<name>` (the name starts
   with the time in nanoseconds), and `runtime::take_notes` reads the names in
@@ -49,12 +57,16 @@ user's cursor or focus. See `README.md` for the goal.
   takes the notes after every tool call (and before `stop_desktop`, which
   removes the directory), appends them to the result's `content`, and drops
   `structuredContent` from that result, because Claude Code shows only
-  `structuredContent` when a result has it.
+  `structuredContent` when a result has it. A cancelled call takes no notes.
+  `mcp::watch_notes` announces a new note through `notifications/message`, once
+  and without its text, after the client has set a log level of `notice` or
+  lower.
 - Every generated function that Rust calls lands in the same change with a
   theorem about a property its callers rely on, and with a `#assay` line in
   `audit/`. After building the Lean proofs, `make check` checks
-  `lean/LeanRustGen` with leankeel using the six deny rules in `leankeel.toml`.
-  It also checks that `.leanfran` and `lean` match the sources.
+  `.leanfran/rust/workspace/LeanRustGen/Embed` with leankeel using the six deny
+  rules in `leankeel.toml`. It also checks that `.leanfran`, `leanfran.lock` and
+  `leanfran.manifest.json` match the sources.
 
 ### `src/keymap.rs` (`pub mod model`)
 
@@ -130,6 +142,10 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   modifier named `m.xkbName` in the order Shift, Lock, Control, Mod1 to
   Mod5 (`bit_xkbName`). `keymap::source` writes `m.xkbName` in the
   `modifier_map` of each modifier key, so the mask and the keymap agree.
+- `Chord::action` classifies the chord for the approval policy: a character
+  without Control, Alt or Super, `ctrl+v` and `shift+Insert` enter text,
+  `Return` and `space` activate the focused element with any modifiers, and
+  `Return` with Control or Super submits a text field.
 - `#assay` (`audit/Audit/Chord.lean`) on `chord`, `piecesFrom`, `pieces`,
   `mask`, `Modifier.bit` and `Modifier.xkbName` covers 59 mutants. It reports
   56 killed, 3 stillborn, and 0 holes, untested mutants, equivalent mutants or
@@ -138,6 +154,96 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
 - Outside the audit: the modifier and key name tables in Rust (`modifier`,
   `named_key`), and the rest of `keymap::source`. The unit tests in `src/chord.rs`
   and `src/keymap.rs` and the headless sway test check them.
+
+### `src/geometry.rs` (`pub mod model`)
+
+Rust calls `inside`, `fits`, `around` and `between` through `inside`,
+`Region::new`, `Region::around` and `path`.
+
+- `inside` and `fits` say whether a point and a non-empty rectangle lie in the
+  desktop (`inside_iff`, `fits_iff`); every point of a rectangle that fits is
+  inside (`fits_inside`). `click`, `drag`, `scroll`, `move`, the edited
+  coordinates of an approval and the `region` of `wait_for_stable_screen` use
+  them.
+- `around` widens a rectangle, whose origin can be negative, by a margin and
+  cuts it to the desktop. The result fits (`around_fits`) and holds exactly the
+  points of the desktop within the margin (`around_mem`).
+- `between a b steps i` is step `i` of a drag along one axis. It starts at `a`
+  (`between_start`), ends at `b` (`between_end`) and stays between them
+  (`between_bounds`), so every step is inside the desktop (`between_inside`).
+- `#assay` (`audit/Audit/Geometry.lean`) on `inside`, `fits`, `clip`, `around`
+  and `between` covers 72 mutants. It reports 70 killed, 1 equivalent,
+  1 stillborn, and 0 holes, untested mutants or timeouts.
+
+### `src/pause.rs` (`pub mod model`)
+
+`step state event` is the whole pause logic. `State` has the pause (`running`,
+`paused`, `resuming`), `takeover`, `userActive`, `agentActive` and `agentUsed`
+(the agent seat was active during a Take over). Events are Stop, Resume, Take
+over, Give back, `orphaned` (the dashboard with the Take over died) and the
+activity of both seats. Rust calls `step` and `idle`; `blocked` states when the
+input tools refuse.
+
+- A step from a blocked state unblocks the agent only when both seats are idle
+  and no Take over is left (`step_unblocks`); a paused desktop stays paused
+  without a Resume or a Give back (`paused_stays`).
+- The user's input pauses, and so does input on the agent seat during a Take
+  over (`user_input_pauses`); the agent's own input keeps the pause
+  (`agent_input_keeps_pause`).
+- `step_wellFormed`, `step_seats`, `step_takeover`, `step_agentUsed` and
+  `step_pause` fix the other fields: an orphaned Take over ends in `paused`.
+- `#assay` (`audit/Audit/Pause.lean`) on `step`, `settle`, `idle` and `blocked`
+  covers 95 mutants. It reports all 95 killed.
+- Outside the audit: the files of the state. The unit tests in `src/runtime.rs`
+  apply every event to every state on disk and compare with `step`.
+
+### `src/policy.rs` (`pub mod model`)
+
+`decidePolicy intent domainAllowed action onFailure probe` returns `allow`,
+`approve reason` or `refuse`. Rust gives it the declared intent, whether the
+domain is allowed, what the input does (`entersText`, `activates`, `submits`)
+and the lookup's result: `failed`, or the traits of the element
+(`passwordField`, `textField`, `sensitiveButton`).
+
+- A declared sensitive intent always asks, whatever the lookup says
+  (`policy_declared`, `declared_none`, `declared_reason`).
+- Otherwise a found element decides (`policy_found`, `detected_none`,
+  `detected_reason`), and a password field gives the password reason
+  (`detected_password`).
+- After a failed lookup, input without a declared intent passes only under
+  `allow` (`policy_allow_after_failure`, `policy_failed`).
+- `#assay` (`audit/Audit/Policy.lean`) on `decidePolicy`, `declared` and
+  `detected` covers 82 mutants. It reports 79 killed, 3 stillborn, and 0 holes,
+  untested mutants, equivalent mutants or timeouts.
+- Outside the audit: the AT-SPI2 roles and button names (`Element::traits` and
+  `risky_button` in `src/approval.rs`) and `Chord::action`, which unit tests
+  check.
+
+## MCP calls and approvals
+
+- `mcp::Server::serve` reads on a thread of its own, which answers everything
+  but `tools/call`. The tools run one after another on the calling thread,
+  because the kernel kills the desktop's processes when the thread that started
+  them ends (`PR_SET_PDEATHSIG`). At the end of the input the queued calls
+  still run.
+- `call::Call` carries the cancellation and the progress of a call into every
+  wait: `wait`, `wait_for_stable_screen`, `launch`, approvals, `type`, `drag`
+  and repeated clicks. A cancelled call gets no response.
+- `error::ToolError` pairs a message with a `Code`. A tool error returns both
+  in `structuredContent`. `graphql::OperationError` maps them to the codes of
+  the dashboard API.
+- `approval::check` looks up the target only when the input enters text,
+  activates or submits something, or an intent is declared. A drag looks up the
+  release point and the press point. After the decision it compares the pixels
+  of `watched_regions` (`screen::Frame`, the PPM output of grim) and looks up
+  each target again.
+- `approval_target.py --check` tells whether the accessibility bus answers,
+  which `ApprovalTargets` reports.
+- `launch` with `isolation: private` sets HOME to `home` in the runtime
+  directory and `DBUS_SESSION_BUS_ADDRESS` to `disabled:`, because D-Bus clients
+  without the variable look for a bus in other places.
+- `diagnostics::debug` writes only with `--debug`. Leave tool arguments, typed
+  text, tokens and queries out of it.
 
 ## Desktops, the dashboard and pause
 
@@ -152,15 +258,18 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   sends no input. wayvnc adds a pointer and keyboard to its seat for each VNC
   client and removes them when the client leaves; without the devices of
   sellaite, the first viewer gives `user` a pointer, sway draws its cursor
-  over the window under it, and an approval pending at that moment is
-  refused with "desktop changed during approval". With them, viewers that
+  over the window under it, and an approval of a target there that is pending
+  at that moment is refused. With them, viewers that
   connect and leave do not change the screen.
-- Each desktop is a runtime directory `/tmp/sel.<Id>` (`src/runtime.rs`)
+- Each desktop is a runtime directory `/tmp/sel.<Id>`, or `sel.<Id>` in
+  `SELLAITE_RUNTIME_ROOT` (`src/runtime.rs`),
   holding sway's sockets, `sellaite.json` (the MCP server's `Pid`, the size and
   `WaylandDisplay`), the wayvnc sockets `vnc.sock` (`--seat user`, for
   watching and for VNC clients whose input pauses the agent) and
   `vnc-control.sock` (`--seat seat0`, for Take over), the files `paused`,
-  `user-idle` and `agent-seat-active`, and the `notes` directory. `sellaite dashboard start-dashboard` finds desktops by scanning these
+  `user-idle` and `agent-seat-active`, and the `notes` directory. `init_root`
+  refuses a root that is longer than 60 bytes, a symbolic link, someone else's
+  or open to others (exit code 252). `sellaite dashboard start-dashboard` finds desktops by scanning these
   directories, so one dashboard serves every MCP server of the user.
 - Each open dashboard tab queries `desktops` every second, and `/tmp` can hold
   many thousands of other entries, so `runtime::owned_dirs` keeps the desktop
@@ -172,20 +281,16 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   Id without a scan.
 - `src/idle.rs` binds `ext_idle_notifier_v1` (version 2 uses
   `get_input_idle_notification`) on both seats with a 1 second timeout.
-  `resumed` on `user`, and on `seat0` while `takeover` exists, writes `paused`
-  and clears `user-idle`; so does a Take over (`runtime::take_over`) while
-  `agent-seat-active`, which the watcher keeps while `seat0` is active,
-  exists. `idled` on either seat writes
-  `user-idle` and completes a pending resume, unless `user` is active or
-  `seat0` is active during a Take over. Resume and Give back wait for idle
-  when the user is active. Stop cancels a pending resume.
+  `resumed` and `idled` of a seat become the activity events of `pause::step`.
+  Resume and Give back wait for idle when the user is active. Stop cancels a
+  pending resume.
 - `runtime::remove_stale` (run when `mcp serve-mcp` starts) removes a directory
   whose `sellaite.json` names a dead process, or that has no `sellaite.json`,
   is older than 60 s and has no Wayland socket that accepts a connection.
 - `src/dashboard.rs` serves the dashboard, noVNC static files, the VNC
   WebSocket, and `GET /health` with axum. Its single API, `POST /api/graphql`,
   serves desktop queries and control, note and approval mutations from
-  `src/graphql.rs`. Every request checks Host and any configured Tailscale
+  `src/graphql.rs`. A mutation returns its result or an `OperationError`. Every request checks Host and any configured Tailscale
   login. GraphQL requests and the WebSocket also require a matching Origin.
   The VNC WebSocket proxies to `vnc.sock` and parses the client's RFB
   messages (`client_message`): it drops input messages unless the connection
@@ -232,6 +337,9 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
 
 ## Testing headless sway
 
+- The integration tests set `SELLAITE_RUNTIME_ROOT` to a directory of the test
+  process (`common::runtime_root`), which it removes when it exits. Start
+  sellaite through `common::sellaite`.
 - The tests start headless sway (`WLR_BACKENDS=headless`), which needs no
   display.
 - Put `XDG_RUNTIME_DIR` under a short path (`mktemp -d /tmp/sel.XXXX`): the
@@ -272,7 +380,8 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   are removed when `mcp serve-mcp` starts, the agent's `click`, `type` and `key`
   leave `user` idle, a raw RFB client on `vnc.sock` that only connects does
   not pause, its pointer event pauses the agent, the input tools then return
-  the pause error, and the dashboard's Resume and Stop work (and refuse a
+  the pause error, `screenshot` and `wait_for_stable_screen` fail during a Take
+  over, and the dashboard's Resume and Stop work (and refuse a
   foreign `Origin` or `Host`). It fails when the agent's devices are bound to
   `user`, when the watcher watches only `seat0`, and when the pause check is
   removed. A resume requested while `user` is active, or a Give back right
@@ -301,14 +410,21 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   an empty note and an unknown Id are refused (403, a GraphQL error, and CLI exit codes 252 and 254). It
   fails when a taken note is not removed, when error results get no notes, and
   when `stop_desktop` does not take the notes before the desktop stops.
+- `tests/tools.rs` checks with the first-seat client that `count`, `scroll` and
+  `drag` arrive as the expected events and that `sellaite desktop pause-desktop`
+  during a `drag` brings the pointer back before the release. It also checks the
+  runtime root, `--debug`, the environment of a private `launch`, `region` and
+  `max_changed_pixels` on a blinking screen, and that `ping`, the note message
+  and the cancellation work while `launch` waits for a window.
 - `tests/dashboard.rs` also checks approvals: `click` and `type` with a
   risky intent wait for the dashboard's approve, edit or reject, and an
   approval whose target changes is refused with "input target changed
-  during approval". It checks that `user` has a pointer before any VNC
+  during approval". `Return`, `space` and `ctrl+Return` on a Send button and a
+  `drag` onto one wait as well. A change away from the target keeps an approval
+  and one around it does not. A stub `timeout` with an exit status checks the 3
+  values of `SELLAITE_APPROVAL_PROBE_FAILURE`. It checks that `user` has a pointer before any VNC
   client connects, and connects a viewer to `vnc.sock` while the first
-  approval is pending. Without the `SeatInput` of `user`, the viewer's
-  pointer draws a cursor and that approval fails with "desktop changed
-  during approval".
+  approval is pending.
 - `tests/dashboard.rs` also checks approval in an X11 window: it launches
   `xterm`, whose sway view has no `app_id`, with a stub `timeout` that returns
   a `push button` named `Send` as the AT-SPI2 target, and checks that an

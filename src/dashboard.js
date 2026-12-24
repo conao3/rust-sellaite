@@ -3,6 +3,7 @@ import RFB from "/novnc/core/rfb.js";
 const $ = (id) => document.getElementById(id);
 const MIN_RECONNECT_MS = 1000;
 const MAX_RECONNECT_MS = 10000;
+const OVERDUE_NOTE_SECONDS = 30;
 
 let desktops = [];
 let loaded = false;
@@ -124,6 +125,18 @@ function badgeLabel(desktop) {
   return "Running";
 }
 
+function noteOverdue(desktop) {
+  return desktop.PendingNotes > 0 && desktop.OldestNoteSeconds >= OVERDUE_NOTE_SECONDS;
+}
+
+function notesLabel(count) {
+  return `${count} ${count === 1 ? "note" : "notes"}`;
+}
+
+function durationLabel(seconds) {
+  return seconds < 120 ? `${seconds} seconds` : `${Math.floor(seconds / 60)} minutes`;
+}
+
 function renderList(current) {
   const list = $("list");
   list.replaceChildren(...desktops.map((d) => {
@@ -141,6 +154,13 @@ function renderList(current) {
     badge.className = `badge ${badgeClass(d)}`;
     badge.textContent = badgeLabel(d);
     a.append(name, size, badge);
+    if (d.PendingNotes > 0) {
+      const notes = document.createElement("span");
+      notes.className = noteOverdue(d) ? "badge overdue" : "badge notes";
+      notes.textContent = notesLabel(d.PendingNotes);
+      notes.title = "Notes that wait for the agent's next tool call";
+      a.append(notes);
+    }
     li.append(a);
     return li;
   }));
@@ -164,8 +184,8 @@ function render() {
   badge.className = `badge ${badgeClass(desktop)}`;
   badge.textContent = badgeLabel(desktop);
   status.append(badge, document.createTextNode(desktop.Paused
-    ? ` The agent's click, type and key return an error: ${desktop.PausedReason}.`
-    : desktop.PendingApproval ? " The agent is waiting for a decision." : " The agent can click, type and press keys."));
+    ? ` The agent's input tools return an error: ${desktop.PausedReason}.`
+    : desktop.PendingApproval ? " The agent is waiting for a decision." : " The agent can use the pointer and the keyboard."));
   $("stop").disabled = busy || (desktop.Paused && !desktop.ResumePending);
   $("stop").title = desktop.ResumePending ? "Cancel the pending resume."
     : desktop.Paused ? "The agent is already paused." : "Pause the agent: its input tools return an error until you resume it.";
@@ -207,11 +227,14 @@ function renderApproval(desktop) {
   box.hidden = !hasGeometry;
   if (!request) return;
   const target = [request.Target?.Application, request.Target?.Window, request.Target?.Role,
-    request.Target?.Name, request.Domain].filter(Boolean);
+    request.Target?.Name, request.Domain, request.Keys && `keys ${request.Keys}`,
+    request.Tool === "drag" && `from (${request.X}, ${request.Y}) to (${request.ToX}, ${request.ToY})`,
+    !request.Bounds && "the control is unknown"].filter(Boolean);
   $("approval-label").textContent = [`${request.Tool}: ${request.Reason}`, ...target].join(", ");
   for (const button of ["approve", "edit-approval", "reject", "cancel-approval-edit"]) {
     $(button).disabled = busy;
   }
+  $("edit-approval").hidden = !["click", "type"].includes(request.Tool);
   if (hasGeometry) {
     const screen = $("screen").getBoundingClientRect();
     const frame = canvas.getBoundingClientRect();
@@ -226,12 +249,24 @@ function renderApproval(desktop) {
 const desktopFields = `
   Id: id Width: width Height: height Pid: pid Paused: paused TakingOver: takingOver OwnsTakeover: ownsTakeover
   PausedReason: pausedReason ResumePending: resumePending UserSeatIdle: userSeatIdle PendingNotes: pendingNotes
+  OldestNoteSeconds: oldestNoteSeconds
   PendingApproval: pendingApproval {
-    Id: id Tool: tool Reason: reason Domain: domain X: x Y: y
+    Id: id Tool: tool Reason: reason Domain: domain X: x Y: y ToX: toX ToY: toY Keys: keys
     Target: target { Application: application Window: window Role: role Name: name }
     Bounds: bounds { X: x Y: y Width: width Height: height }
   }
 `;
+
+// A mutation returns the changed desktop or an OperationError.
+const desktopResult = `
+  ... on Desktop { ${desktopFields} }
+  ... on OperationError { Code: code Message: message }
+`;
+
+function succeeded(result) {
+  if (result.Code) throw new Error(result.Message);
+  return result;
+}
 
 async function graphql(query, variables = {}) {
   const response = await fetch("/api/graphql", {
@@ -254,13 +289,17 @@ async function decideApproval(decision) {
   render();
   $("action-error").hidden = true;
   try {
-    await graphql(`
+    const {decideApproval: result} = await graphql(`
       mutation($id: String!, $request: String!, $decision: ApprovalDecision!) {
-        decideApproval(id: $id, requestId: $request, decision: $decision)
+        decideApproval(id: $id, requestId: $request, decision: $decision) {
+          ... on ApprovalDecided { RequestId: requestId }
+          ... on OperationError { Code: code Message: message }
+        }
       }
     `, {id: desktop.Id, request: id, decision: {
       action: decision.Action.toUpperCase(), x: decision.X, y: decision.Y, text: decision.Text,
     }});
+    succeeded(result);
     $("approval-edit").hidden = true;
   } catch (error) {
     $("action-error").textContent = error.message;
@@ -319,7 +358,11 @@ function renderCompose(desktop) {
   $("send").disabled = sending || empty;
   $("send").title = empty ? "Write a note first." : "The agent reads it in the result of its next tool call.";
   const pending = desktop.PendingNotes;
-  $("note-status").textContent = pending > 0
+  const overdue = noteOverdue(desktop);
+  $("note-status").classList.toggle("overdue", overdue);
+  $("note-status").textContent = overdue
+    ? `Not delivered: ${pending === 1 ? "the note has" : `${pending} notes wait, the oldest has`} waited ${durationLabel(desktop.OldestNoteSeconds)}. The agent reads notes only when it calls a tool, so tell it in its own chat when it is idle.`
+    : pending > 0
     ? `${pending} ${pending === 1 ? "note waits" : "notes wait"} for the agent's next tool call.`
     : "The agent reads a note once, in the result of its next tool call. Ctrl+Enter sends.";
 }
@@ -333,11 +376,12 @@ async function sendNote() {
   render();
   $("note-error").hidden = true;
   try {
-    const {createNote: body} = await graphql(`
+    const {createNote: result} = await graphql(`
       mutation($id: String!, $text: String!) {
-        createNote(id: $id, text: $text) { ${desktopFields} }
+        createNote(id: $id, text: $text) { ${desktopResult} }
       }
     `, {id, text: text.value});
+    const body = succeeded(result);
     stateGeneration += 1;
     desktops = desktops.map((d) => (d.Id === id ? body : d));
     if (shownDraft === id) text.value = "";
@@ -395,10 +439,11 @@ async function act(action) {
       pause: "pauseDesktop", resume: "resumeDesktop",
       "take-over": "takeOverDesktop", "give-back": "giveBackDesktop",
     }[action];
-    const {desktop: body} = await graphql(`
-      mutation($id: String!) { desktop: ${field}(id: $id) { ${desktopFields} } }
+    const {desktop: result} = await graphql(`
+      mutation($id: String!) { desktop: ${field}(id: $id) { ${desktopResult} } }
     `, {id});
     if (viewer !== connection) return;
+    const body = succeeded(result);
     stateGeneration += 1;
     desktops = desktops.map((d) => (d.Id === id ? body : d));
   } catch (e) {
