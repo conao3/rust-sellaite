@@ -162,6 +162,14 @@ clears the mask. Rust calls `chord`, `mask` and `Modifier.xkbName`.
   `vnc-control.sock` (`--seat seat0`, for Take over), the files `paused`,
   `user-idle` and `agent-seat-active`, and the `notes` directory. `sellaite dashboard start-dashboard` finds desktops by scanning these
   directories, so one dashboard serves every MCP server of the user.
+- Each open dashboard tab queries `desktops` every second, and `/tmp` can hold
+  many thousands of other entries, so `runtime::owned_dirs` keeps the desktop
+  directories of its last scan and scans `/tmp` again only when its ctime
+  changes. It keeps a scan only when `/tmp` had not changed for longer than the
+  timestamp granularity (`DirStamp::is_settled`), so a desktop created right
+  after a scan is never missed. The state and the liveness of every desktop
+  are read on each query, and `runtime::live_dir` checks the directory of its
+  Id without a scan.
 - `src/idle.rs` binds `ext_idle_notifier_v1` (version 2 uses
   `get_input_idle_notification`) on both seats with a 1 second timeout.
   `resumed` on `user`, and on `seat0` while `takeover` exists, writes `paused`

@@ -8,6 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -458,10 +459,11 @@ pub fn take_notes(dir: &Path) -> Vec<String> {
 }
 
 pub fn live_dir(id: &str) -> Option<PathBuf> {
-    live_desktops()
-        .into_iter()
-        .find(|(i, _, _)| i == id)
-        .map(|(_, dir, _)| dir)
+    if !is_id(id) {
+        return None;
+    }
+    let dir = temp_root().join(format!("{PREFIX}{id}"));
+    (is_owned_dir(&dir) && live_state(&dir).is_some()).then_some(dir)
 }
 
 fn process_alive(pid: u32, start_time: Option<u64>) -> bool {
@@ -503,16 +505,98 @@ pub fn is_wayland_socket(name: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn owned_dirs() -> Vec<PathBuf> {
+fn is_owned_dir(path: &Path) -> bool {
     let uid = unsafe { libc::getuid() };
-    fs::read_dir(temp_root())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| id_of(path).is_some_and(is_id))
-        .filter(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == uid))
-        .collect()
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == uid)
+}
+
+/// Identifies the entries of a directory: adding, removing or renaming an
+/// entry changes the directory's ctime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirStamp {
+    dev: u64,
+    ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+impl DirStamp {
+    fn read(dir: &Path) -> Option<Self> {
+        let metadata = fs::metadata(dir).ok()?;
+        Some(Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            ctime: metadata.ctime(),
+            ctime_nsec: metadata.ctime_nsec(),
+        })
+    }
+
+    /// Whether every change after `now` gives the directory another stamp.
+    /// A change within the filesystem's timestamp granularity may keep it.
+    fn is_settled(&self, now: SystemTime) -> bool {
+        let granularity = if self.ctime_nsec == 0 {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(100)
+        };
+        let (Ok(secs), Ok(nanos)) = (u64::try_from(self.ctime), u32::try_from(self.ctime_nsec))
+        else {
+            return false;
+        };
+        now.duration_since(SystemTime::UNIX_EPOCH + Duration::new(secs, nanos))
+            .is_ok_and(|age| age > granularity)
+    }
+}
+
+/// The desktop directories in `root`, listed again only after an entry of
+/// `root` changes, because a temporary directory can hold many other entries.
+struct DirCache {
+    listed: Option<(DirStamp, Vec<PathBuf>)>,
+}
+
+impl DirCache {
+    const fn new() -> Self {
+        Self { listed: None }
+    }
+
+    fn cached(&self, stamp: Option<DirStamp>) -> Option<&[PathBuf]> {
+        let (listed, dirs) = self.listed.as_ref()?;
+        (Some(*listed) == stamp).then_some(dirs.as_slice())
+    }
+
+    fn list(&mut self, root: &Path) -> Vec<PathBuf> {
+        let now = SystemTime::now();
+        let stamp = DirStamp::read(root);
+        if let Some(dirs) = self.cached(stamp) {
+            return dirs.to_vec();
+        }
+        let entries = fs::read_dir(root);
+        let mut complete = entries.is_ok();
+        let dirs: Vec<PathBuf> = entries
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                complete &= entry.is_ok();
+                entry.ok()
+            })
+            .filter(|entry| id_of(Path::new(&entry.file_name())).is_some_and(is_id))
+            .map(|entry| entry.path())
+            .collect();
+        self.listed = stamp
+            .filter(|stamp| complete && stamp.is_settled(now))
+            .map(|stamp| (stamp, dirs.clone()));
+        dirs
+    }
+}
+
+fn owned_dirs() -> Vec<PathBuf> {
+    static CACHE: Mutex<DirCache> = Mutex::new(DirCache::new());
+    let mut dirs = CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .list(&temp_root());
+    dirs.retain(|dir| is_owned_dir(dir));
+    dirs
 }
 
 pub fn is_live(dir: &Path) -> bool {
@@ -584,13 +668,17 @@ fn reap_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
+fn live_state(dir: &Path) -> Option<State> {
+    read_state(dir).filter(|state| {
+        state.wayland_display.is_some() && process_alive(state.pid, state.start_time)
+    })
+}
+
 pub fn live_desktops() -> Vec<(String, PathBuf, State)> {
     let mut desktops: Vec<_> = owned_dirs()
         .into_iter()
         .filter_map(|dir| {
-            let state = read_state(&dir)?;
-            (state.wayland_display.is_some() && process_alive(state.pid, state.start_time))
-                .then_some(())?;
+            let state = live_state(&dir)?;
             Some((id_of(&dir)?.to_string(), dir, state))
         })
         .collect();
@@ -609,6 +697,90 @@ mod tests {
         assert!(!is_id("Ab12C"));
         assert_eq!(id_of(Path::new("/tmp/sel.Ab12Cd")), Some("Ab12Cd"));
         assert_eq!(id_of(Path::new("/tmp/other")), None);
+    }
+
+    #[test]
+    fn a_directory_stamp_settles_after_the_timestamp_granularity() {
+        let stamp = |ctime_nsec| DirStamp {
+            dev: 1,
+            ino: 2,
+            ctime: 1000,
+            ctime_nsec,
+        };
+        let at = |millis| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+        let fine = stamp(500_000_000);
+        assert!(!fine.is_settled(at(1_000_400)));
+        assert!(!fine.is_settled(at(1_000_500)));
+        assert!(!fine.is_settled(at(1_000_600)));
+        assert!(fine.is_settled(at(1_000_601)));
+        let whole_seconds = stamp(0);
+        assert!(!whole_seconds.is_settled(at(1_002_000)));
+        assert!(whole_seconds.is_settled(at(1_002_001)));
+    }
+
+    #[test]
+    fn desktop_directories_are_listed_again_only_after_an_entry_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let mut cache = DirCache::new();
+        fs::create_dir(root.join("sel.Ab12Cd")).unwrap();
+        fs::create_dir(root.join("other")).unwrap();
+        assert_eq!(cache.list(root), [root.join("sel.Ab12Cd")]);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.listed.is_none() {
+            assert!(Instant::now() < deadline, "the listing is never cached");
+            std::thread::sleep(Duration::from_millis(20));
+            cache.list(root);
+        }
+        cache.listed.as_mut().unwrap().1.push("cached".into());
+        fs::write(root.join("sel.Ab12Cd/paused"), "").unwrap();
+        assert_eq!(
+            cache.list(root),
+            [root.join("sel.Ab12Cd"), PathBuf::from("cached")]
+        );
+
+        for id in ["Ef34Gh", "Ij56Kl", "Mn78Op"] {
+            let dir = root.join(format!("{PREFIX}{id}"));
+            fs::create_dir(&dir).unwrap();
+            let listed = cache.list(root);
+            assert!(listed.contains(&dir));
+            assert!(!listed.contains(&PathBuf::from("cached")));
+            fs::remove_dir(&dir).unwrap();
+            assert_eq!(cache.list(root), [root.join("sel.Ab12Cd")]);
+        }
+    }
+
+    #[test]
+    fn live_desktops_follow_their_directory_and_state() {
+        let dir = make_dir().unwrap();
+        let id = id_of(&dir).unwrap().to_owned();
+        let listed = || live_desktops().iter().any(|(i, _, _)| *i == id);
+        let state = |wayland_display| State {
+            pid: std::process::id(),
+            start_time: None,
+            width: 640,
+            height: 480,
+            wayland_display,
+        };
+        assert!(owned_dirs().contains(&dir));
+        assert!(!listed());
+        assert_eq!(live_dir(&id), None);
+
+        write_state(&dir, &state(None)).unwrap();
+        assert!(!listed());
+        assert_eq!(live_dir(&id), None);
+
+        write_state(&dir, &state(Some("wayland-0".into()))).unwrap();
+        assert!(listed());
+        assert_eq!(live_dir(&id), Some(dir.clone()));
+        assert_eq!(live_dir(&format!("../tmp/sel.{id}")), None);
+        assert_eq!(live_dir(&format!("{id}/")), None);
+        assert_eq!(live_dir(""), None);
+
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!owned_dirs().contains(&dir));
+        assert_eq!(live_dir(&id), None);
     }
 
     #[test]
