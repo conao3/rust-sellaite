@@ -2,3 +2,4 @@
 /result-*
 /target
 /audit/.lake
+/lean/.lake
