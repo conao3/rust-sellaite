@@ -60,10 +60,16 @@ impl Mcp {
     }
 
     pub fn spawn_with_env<'a>(env: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
-        let mut child = sellaite()
+        Self::start(
+            sellaite()
+                .env("SELLAITE_ALLOWED_DOMAINS", "allowed.example.invalid")
+                .envs(env),
+        )
+    }
+
+    pub fn start(command: &mut Command) -> Self {
+        let mut child = command
             .args(["mcp", "serve"])
-            .env("SELLAITE_ALLOWED_DOMAINS", "allowed.example.invalid")
-            .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

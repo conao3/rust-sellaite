@@ -203,6 +203,28 @@ fn launch_opens_a_focused_window_and_stop_desktop_ends_every_launched_process() 
     }
 }
 
+/// The orphan has no marker of its launch but holds the pipe of launch.log.
+#[test]
+fn launch_does_not_wait_for_an_unmarked_orphan() {
+    let mut mcp = Mcp::spawn();
+    mcp.call("start_desktop", json!({}));
+    let started = Instant::now();
+    let message = error_text(
+        &mut mcp,
+        "launch",
+        json!({
+            "argv": ["sh", "-c", "echo last words; env -i \"$(command -v sleep)\" 6 & exit 3"],
+            "wait_for_window": true,
+            "timeout_ms": 2000,
+        }),
+    );
+    assert!(started.elapsed() < Duration::from_secs(4), "{message}");
+    assert!(message.contains("before a window mapped"), "{message}");
+    let log = message.split("its output is in ").nth(1).unwrap();
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "last words\n");
+    mcp.call("stop_desktop", json!({}));
+}
+
 #[test]
 fn wait_sleeps_and_refuses_long_waits() {
     let mut mcp = Mcp::spawn();

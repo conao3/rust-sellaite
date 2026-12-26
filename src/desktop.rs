@@ -40,6 +40,8 @@ const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MAX_LAUNCH_LOG_BYTES: u64 = 16 * 1024 * 1024;
 
+const LAUNCH_LOG_GRACE: Duration = Duration::from_millis(500);
+
 const LAUNCH_LOG: &str = "launch.log";
 
 const PRIVATE_HOME: &str = "home";
@@ -600,12 +602,12 @@ impl Desktop {
         let log_stderr = log_writer
             .try_clone()
             .map_err(|e| format!("cannot duplicate launch log pipe: {e}"))?;
-        let mut log_pump = Some(spawn_capped_log_pump(
+        let log_pump = spawn_capped_log_pump(
             log_reader,
             log,
             self.launch_log_bytes.clone(),
             MAX_LAUNCH_LOG_BYTES,
-        ));
+        );
         let id = runtime::id_of(&self.runtime_dir)
             .unwrap_or_default()
             .to_string();
@@ -674,18 +676,13 @@ impl Desktop {
                     if let Some(status) = exited
                         && !launch::launch_running(&target)
                     {
-                        if let Some(pump) = log_pump.take() {
-                            let _ = pump.join();
-                        }
+                        wait_for_log(&log_pump, deadline, call)?;
                         return Err(exited_early(program, pid, status, &log_path));
                     }
                     if Instant::now() >= deadline {
                         if let Some(status) = exited
                             && !launch::launch_running(&target)
                         {
-                            if let Some(pump) = log_pump.take() {
-                                let _ = pump.join();
-                            }
                             return Err(exited_early(program, pid, status, &log_path));
                         }
                         return Err(ToolError::new(
@@ -761,7 +758,8 @@ impl Desktop {
     }
 
     pub fn screenshot(&self) -> Result<Vec<u8>, String> {
-        self.grim(&["-t", "png"])
+        // Dense screens encode much faster at level 1 than at grim's default 6.
+        self.grim(&["-t", "png", "-l", "1"])
     }
 
     /// The raw pixels of the desktop or of one region of it.
@@ -901,6 +899,21 @@ fn spawn_capped_log_pump(
     })
 }
 
+/// Gives the pump time to write the output of a program that exited. A process
+/// that outlives the program can keep the pipe open, so the wait is bounded.
+fn wait_for_log(
+    pump: &std::thread::JoinHandle<()>,
+    deadline: Instant,
+    call: &Call,
+) -> Result<(), ToolError> {
+    let deadline = deadline.min(Instant::now() + LAUNCH_LOG_GRACE);
+    while !pump.is_finished() && Instant::now() < deadline {
+        call.check()?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    call.check()
+}
+
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.stop_launched();
@@ -929,6 +942,28 @@ mod tests {
         assert!(content.starts_with(&"x".repeat(64)), "{content}");
         assert!(content.contains("launch.log reached limit"), "{content}");
         assert!(content.len() < 200, "unexpected size: {}", content.len());
+    }
+
+    #[test]
+    fn the_wait_for_the_launch_log_is_bounded_and_cancellable() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = fs::File::create(dir.path().join("launch.log")).unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let pump = spawn_capped_log_pump(reader, log, Arc::default(), 64);
+        let far = Instant::now() + Duration::from_secs(60);
+        let started = Instant::now();
+
+        // The open writer stands for a process that outlives the program.
+        assert_eq!(wait_for_log(&pump, far, &Call::default()), Ok(()));
+        assert!(started.elapsed() >= LAUNCH_LOG_GRACE);
+        assert_eq!(wait_for_log(&pump, started, &Call::default()), Ok(()));
+        let cancelled = Call::new(Arc::new(true.into()), None);
+        let error = wait_for_log(&pump, far, &cancelled).unwrap_err();
+        assert_eq!(error.code, Code::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        drop(writer);
+        pump.join().unwrap();
     }
 
     #[test]

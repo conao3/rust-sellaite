@@ -363,3 +363,25 @@ fn a_cancelled_launch_leaves_the_notes_and_the_next_call_works() {
     );
     mcp.call("stop_desktop", json!({}));
 }
+
+#[test]
+fn the_approval_probe_ignores_python_modules_in_the_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("json.py"),
+        "open('imported', 'w').close()\n",
+    )
+    .unwrap();
+    let mut mcp = Mcp::start(
+        sellaite()
+            .current_dir(dir.path())
+            .env("SELLAITE_ATSPI_LIBRARY", "/nonexistent/libatspi.so.0"),
+    );
+    mcp.call("start_desktop", json!({}));
+    mcp.call("launch", json!({"argv": ["foot"], "wait_for_window": true}));
+    // The probe ran up to loading the library, which follows its imports.
+    let (_, message) = mcp.error("click", json!({"x": 200, "y": 200}));
+    assert!(message.contains("cannot load libatspi"), "{message}");
+    assert!(!dir.path().join("imported").exists());
+    mcp.call("stop_desktop", json!({}));
+}

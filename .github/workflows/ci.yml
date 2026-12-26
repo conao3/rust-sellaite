@@ -14,6 +14,39 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
+      - name: Cache the devShell tools that no binary cache has
+        id: tools
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sellaite-tools
+          key: tools-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix') }}
+      - name: Import the devShell tools
+        if: steps.tools.outputs.cache-hit == 'true'
+        run: |
+          cd ~/.cache/sellaite-tools
+          xargs nix-store --realise < references > /dev/null
+          nix-store --import < tools.nar
+      - name: Export the devShell tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/sellaite-tools
+          cd ~/.cache/sellaite-tools
+          programs=$(nix develop "$GITHUB_WORKSPACE" --command which cargo-leanfran leanfran leankeel)
+          closure=$(nix-store --query --requisites $(realpath $programs))
+          tools=$(nix path-info --sigs $closure | awk '$2 == "ultimate" { print $1 }')
+          nix-store --query --references $tools | sort -u | grep -vxF "$tools" > references
+          nix-store --export $tools > tools.nar
+      - uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+      - uses: actions/cache@v6.1.0
+        with:
+          path: audit/.lake
+          key: audit-${{ runner.os }}-${{ hashFiles('flake.lock', 'audit/**', '.leanfran/**', 'leanfran.lock') }}
+          restore-keys: audit-${{ runner.os }}-
       - name: Check formatting, dependencies, proofs, and tests
         run: nix develop --command make check
       - name: Audit theorems with leanassay

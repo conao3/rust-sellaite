@@ -1599,9 +1599,13 @@ exec cat target.json
         self.write(name, &element.to_string());
     }
 
-    /// Prints a mark in the terminal at the end of a line of the screen.
-    fn draw_at_row(&self, row: u32) {
-        self.write("draw", &format!("\x1b[{row};1HCHANGED\n"));
+    /// Prints a mark in the terminal at the start of each of the rows.
+    fn draw_at_rows(&self, rows: impl IntoIterator<Item = u32>) {
+        let marks: String = rows
+            .into_iter()
+            .map(|row| format!("\x1b[{row};1HCHANGED\n"))
+            .collect();
+        self.write("draw", &marks);
         std::thread::sleep(Duration::from_millis(500));
     }
 
@@ -1732,7 +1736,7 @@ fn an_approval_survives_changes_away_from_its_target() {
     let click = json!({"x": 50, "y": 50});
 
     let (request, pending) = test.ask("click", click.clone());
-    test.draw_at_row(20);
+    test.draw_at_rows([20]);
     test.decide(&pending, &json!({"Action": "approve"}));
     assert_eq!(
         test.mcp.read_result(request)["content"][0]["text"],
@@ -1740,9 +1744,7 @@ fn an_approval_survives_changes_away_from_its_target() {
     );
 
     let (request, pending) = test.ask("click", click.clone());
-    for row in 1..8 {
-        test.draw_at_row(row);
-    }
+    test.draw_at_rows(1..8);
     test.decide(&pending, &json!({"Action": "approve"}));
     let (code, message) = error_of(&test.mcp.read_result(request));
     assert_eq!(code, "TargetChanged", "{message}");

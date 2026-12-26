@@ -13,6 +13,10 @@ user's cursor or focus. See `README.md` for the goal.
   proof hygiene, generated files and the exported schema, then runs
   `cargo test`. CI runs `nix develop --command make check`,
   `nix develop --command make audit` and `nix build`.
+- The `check` job of `ci.yml` caches the devShell tools that Nix builds from
+  source (leanfran, leankeel, leankeel-adapter and cargo-leanfran, as a
+  `nix-store --export` file), the cargo registry and `target`, and
+  `audit/.lake`. `release.yml` uses no cache.
 - `make audit` updates the Lean workspace (`leanfran --lang rust sync`) and
   runs `lake -d audit build --wfail` with lean-leanassay at
   `da091b2d76c449ecb2894de1e7f9650c5a2edb0f`. Run it after changing a
@@ -359,6 +363,9 @@ and the lookup's result: `failed`, or the traits of the element
   with no sleep, and checks that `stop_desktop` ends foot, its shell and an
   orphaned `sleep`. Typing without the window wait loses the text, and the
   stop check fails when `stop_desktop` signals only the direct children.
+- `tests/launch.rs` also checks that `launch` with `wait_for_window` answers
+  when the program exits but leaves a process without the marker that holds the
+  pipe of `launch.log`. It fails when `launch` joins the log pump.
 - `tests/launch.rs` also launches `xterm` with `wait_for_window` and checks
   that the X11 window maps with class `XTerm` and the agent seat's focus,
   and that its `DISPLAY` is the Xwayland display whose `/tmp/.X<n>-lock`
@@ -416,6 +423,8 @@ and the lookup's result: `failed`, or the traits of the element
   runtime root, `--debug`, the environment of a private `launch`, `region` and
   `max_changed_pixels` on a blinking screen, and that `ping`, the note message
   and the cancellation work while `launch` waits for a window.
+- `tests/tools.rs` also starts sellaite in a directory with a `json.py` and
+  checks that the AT-SPI2 probe does not import it. It fails without `python3 -I`.
 - `tests/dashboard.rs` also checks approvals: `click` and `type` with a
   risky intent wait for the dashboard's approve, edit or reject, and an
   approval whose target changes is refused with "input target changed

@@ -139,7 +139,7 @@ binary directory (usually `$HOME/.cargo/bin`) to your `PATH`.
 | Runtime dependency | Purpose |
 | --- | --- |
 | `sway` and `swaymsg` (both in `sway` on Ubuntu and Arch) | Run the headless desktop and inspect window focus during `launch`. |
-| `grim` | Capture screenshots. |
+| `grim` 1.4.0 or later | Capture screenshots. |
 | `wayvnc` | Serve the desktop over Unix sockets: one on the user's seat for watching, one on the agent seat for the dashboard's Take over. |
 | `timeout` (`coreutils`), `python3` (`python3` on Ubuntu, `python` on Arch), and `libatspi.so.0` (`libatspi2.0-0t64` on Ubuntu, `at-spi2-core` on Arch) | Resolve AT-SPI2 targets for sensitive input and approvals. |
 | noVNC | Render the desktop in the dashboard. |

@@ -605,7 +605,13 @@ fn atspi_library(value: Option<std::ffi::OsString>) -> Option<std::ffi::OsString
 /// Runs the AT-SPI2 probe, which gets 0.75 seconds.
 fn probe(library: &OsStr, args: &[&str]) -> Result<Result<Vec<u8>, String>, ToolError> {
     let output = std::process::Command::new("timeout")
-        .args(["0.75s", "python3", "-c", include_str!("approval_target.py")])
+        // -I keeps modules in the working directory from replacing Python's own.
+        .args([
+            "0.75s",
+            "python3",
+            "-Ic",
+            include_str!("approval_target.py"),
+        ])
         .args(args)
         .output()
         .map_err(|e| format!("cannot run timeout (package: coreutils): {e}"))?;
