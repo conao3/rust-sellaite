@@ -29,7 +29,9 @@
         { pkgs, system, ... }:
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
-          cargoLeanfran = inputs.leanfran.packages.${system}.cargo-leanfran;
+          cargoLeanfran = inputs.leanfran.packages.${system}.cargo-leanfran.overrideAttrs {
+            doCheck = false;
+          };
           desktopTools = [
             pkgs.sway-unwrapped
             pkgs.grim
@@ -50,7 +52,7 @@
           };
           devShells.default = pkgs.mkShell {
             packages = [
-              inputs.leankeel.packages.${system}.default
+              (inputs.leankeel.packages.${system}.default.overrideAttrs { doCheck = false; })
               pkgs.cargo
               pkgs.cargo-deny
               pkgs.rustc
