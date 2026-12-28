@@ -263,14 +263,14 @@ pub(crate) unsafe fn l_model_detected(mut x_1: Obj, mut x_2: Obj) -> Obj {
     let mut x_3: u8 = 0;
     let mut x_4: u8 = 0;
     let mut x_5: u8 = 0;
-    let mut x_7: Obj = rt::lean_box(0);
-    let mut x_8: u8 = 0;
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_7: u8 = 0;
+    let mut x_8: Obj = rt::lean_box(0);
     let mut x_9: Obj = rt::lean_box(0);
-    let mut x_10: Obj = rt::lean_box(0);
+    let mut x_10: u8 = 0;
+    let mut x_11: Obj = rt::lean_box(0);
     let mut x_12: u8 = 0;
     let mut x_13: Obj = rt::lean_box(0);
-    let mut x_14: u8 = 0;
-    let mut x_15: Obj = rt::lean_box(0);
     let mut __blk: u32 = 0;
     'body: loop {
         match __blk {
@@ -285,21 +285,21 @@ pub(crate) unsafe fn l_model_detected(mut x_1: Obj, mut x_2: Obj) -> Obj {
                         continue 'body;
                     }
                     1 => {
-                        x_14 = rt::lean_ctor_get_uint8(
+                        x_12 = rt::lean_ctor_get_uint8(
                             x_2,
                             0 * core::mem::size_of::<usize>() as u32 + 0,
                         );
-                        match x_14 as u32 {
+                        match x_12 as u32 {
                             0 => {
                                 {}
                                 __blk = 2;
                                 continue 'body;
                             }
                             1 => {
-                                x_15 = l_model_detected___closed__2();
+                                x_13 = l_model_detected___closed__2();
                                 rt::check_pending_panic();
-                                __frame.transfer(x_15);
-                                return x_15;
+                                __frame.transfer(x_13);
+                                return x_13;
                             }
                             _ => rt::lean_internal_panic_unreachable(),
                         }
@@ -309,26 +309,26 @@ pub(crate) unsafe fn l_model_detected(mut x_1: Obj, mut x_2: Obj) -> Obj {
             }
             1 => match x_5 as u32 {
                 0 => {
-                    x_7 = rt::lean_box(0);
-                    __frame.own(x_7, 1);
-                    __frame.transfer(x_7);
-                    return x_7;
+                    x_6 = rt::lean_box(0);
+                    __frame.own(x_6, 1);
+                    __frame.transfer(x_6);
+                    return x_6;
                 }
                 1 => {
-                    x_8 =
+                    x_7 =
                         rt::lean_ctor_get_uint8(x_2, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    match x_8 as u32 {
+                    match x_7 as u32 {
                         0 => {
-                            x_9 = rt::lean_box(0);
-                            __frame.own(x_9, 1);
-                            __frame.transfer(x_9);
-                            return x_9;
+                            x_8 = rt::lean_box(0);
+                            __frame.own(x_8, 1);
+                            __frame.transfer(x_8);
+                            return x_8;
                         }
                         1 => {
-                            x_10 = l_model_detected___closed__0();
+                            x_9 = l_model_detected___closed__0();
                             rt::check_pending_panic();
-                            __frame.transfer(x_10);
-                            return x_10;
+                            __frame.transfer(x_9);
+                            return x_9;
                         }
                         _ => rt::lean_internal_panic_unreachable(),
                     }
@@ -342,19 +342,19 @@ pub(crate) unsafe fn l_model_detected(mut x_1: Obj, mut x_2: Obj) -> Obj {
                     continue 'body;
                 }
                 1 => {
-                    x_12 =
+                    x_10 =
                         rt::lean_ctor_get_uint8(x_2, 0 * core::mem::size_of::<usize>() as u32 + 2);
-                    match x_12 as u32 {
+                    match x_10 as u32 {
                         0 => {
                             {}
                             __blk = 1;
                             continue 'body;
                         }
                         1 => {
-                            x_13 = l_model_detected___closed__1();
+                            x_11 = l_model_detected___closed__1();
                             rt::check_pending_panic();
-                            __frame.transfer(x_13);
-                            return x_13;
+                            __frame.transfer(x_11);
+                            return x_11;
                         }
                         _ => rt::lean_internal_panic_unreachable(),
                     }

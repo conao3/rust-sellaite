@@ -24,14 +24,15 @@ pub(crate) unsafe fn l_model_settle(mut x_1: Obj) -> Obj {
     let mut x_6: u8 = 0;
     let mut x_7: Obj = rt::lean_box(0);
     let mut x_8: Obj = rt::lean_box(0);
-    let mut x_9: u8 = 0;
+    let mut x_9: Obj = rt::lean_box(0);
     let mut x_10: u8 = 0;
+    let mut x_11: u8 = 0;
     let mut x_12: Obj = rt::lean_box(0);
     let mut x_13: u8 = 0;
     let mut x_14: u8 = 0;
+    let mut x_15: Obj = rt::lean_box(0);
     let mut x_16: Obj = rt::lean_box(0);
-    let mut x_17: Obj = rt::lean_box(0);
-    let mut x_18: u8 = 0;
+    let mut x_17: u8 = 0;
     let mut __blk: u32 = 0;
     'body: loop {
         match __blk {
@@ -41,38 +42,40 @@ pub(crate) unsafe fn l_model_settle(mut x_1: Obj) -> Obj {
                 x_4 = rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 2);
                 x_5 = rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 3);
                 x_6 = rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 4);
-                x_7 = l_model_Pause_ctorIdx(x_2);
+                x_7 = rt::lean_box(x_2 as usize);
                 __frame.own(x_7, 1);
-                rt::check_pending_panic();
-                x_8 = l_model_settle___closed__0();
-                rt::check_pending_panic();
-                x_9 = rt::lean_nat_dec_eq(x_7, x_8);
+                x_8 = rt::lean_obj_tag_nat(x_7);
+                __frame.own(x_8, 1);
                 rt::check_pending_panic();
                 __frame.transfer(x_7);
                 rt::lean_dec(x_7);
-                match x_9 as u32 {
+                x_9 = rt::lean_unsigned_to_nat(2u32);
+                __frame.own(x_9, 1);
+                x_10 = rt::lean_nat_dec_eq(x_8, x_9);
+                rt::check_pending_panic();
+                match x_10 as u32 {
                     0 => {
                         __frame.transfer(x_1);
                         return x_1;
                     }
                     1 => match x_3 as u32 {
                         0 => {
-                            x_10 = l_model_idle(x_1);
+                            x_11 = l_model_idle(x_1);
                             rt::check_pending_panic();
-                            match x_10 as u32 {
+                            match x_11 as u32 {
                                 0 => {
                                     __frame.transfer(x_1);
                                     return x_1;
                                 }
                                 1 => {
-                                    x_18 = (rt::spec_panics_enabled()
+                                    x_17 = (rt::spec_panics_enabled()
                                         || !rt::lean_is_exclusive(x_1))
                                         as u8;
-                                    match x_18 as u32 {
+                                    match x_17 as u32 {
                                         0 => {
                                             {
                                                 let t_0 = x_1;
-                                                let t_1 = x_18;
+                                                let t_1 = x_17;
                                                 x_12 = t_0;
                                                 x_13 = t_1;
                                             }
@@ -84,7 +87,7 @@ pub(crate) unsafe fn l_model_settle(mut x_1: Obj) -> Obj {
                                             rt::lean_dec(x_1);
                                             {
                                                 let t_0 = rt::lean_box(0);
-                                                let t_1 = x_18;
+                                                let t_1 = x_17;
                                                 x_12 = t_0;
                                                 x_13 = t_1;
                                             }
@@ -112,38 +115,38 @@ pub(crate) unsafe fn l_model_settle(mut x_1: Obj) -> Obj {
                     0 => {
                         {
                             let t_0 = x_12;
-                            x_16 = t_0;
+                            x_15 = t_0;
                         }
                         __blk = 2;
                         continue 'body;
                     }
                     1 => {
-                        x_17 =
+                        x_16 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_17, 1);
+                        __frame.own(x_16, 1);
                         rt::lean_ctor_set_uint8(
-                            x_17,
+                            x_16,
                             0 * core::mem::size_of::<usize>() as u32 + 1,
                             x_3,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_17,
+                            x_16,
                             0 * core::mem::size_of::<usize>() as u32 + 2,
                             x_4,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_17,
+                            x_16,
                             0 * core::mem::size_of::<usize>() as u32 + 3,
                             x_5,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_17,
+                            x_16,
                             0 * core::mem::size_of::<usize>() as u32 + 4,
                             x_6,
                         );
                         {
-                            let t_0 = x_17;
-                            x_16 = t_0;
+                            let t_0 = x_16;
+                            x_15 = t_0;
                         }
                         __blk = 2;
                         continue 'body;
@@ -152,82 +155,13 @@ pub(crate) unsafe fn l_model_settle(mut x_1: Obj) -> Obj {
                 }
             }
             2 => {
-                rt::lean_ctor_set_uint8(x_16, 0 * core::mem::size_of::<usize>() as u32 + 0, x_14);
-                __frame.transfer(x_16);
-                return x_16;
+                rt::lean_ctor_set_uint8(x_15, 0 * core::mem::size_of::<usize>() as u32 + 0, x_14);
+                __frame.transfer(x_15);
+                return x_15;
             }
             _ => rt::lean_internal_panic_unreachable(),
         }
     }
-}
-
-#[allow(
-    dead_code,
-    non_snake_case,
-    unused_mut,
-    unused_assignments,
-    unused_variables,
-    unreachable_code,
-    unused_unsafe,
-    clippy::all
-)]
-pub(crate) unsafe fn l_model_Pause_ctorIdx(mut x_1: u8) -> Obj {
-    let mut __frame = rt::PanicFrame::new();
-    let mut x_2: Obj = rt::lean_box(0);
-    let mut x_3: Obj = rt::lean_box(0);
-    let mut x_4: Obj = rt::lean_box(0);
-    match x_1 as u32 {
-        0 => {
-            x_2 = rt::lean_unsigned_to_nat(0u32);
-            __frame.own(x_2, 1);
-            __frame.transfer(x_2);
-            return x_2;
-        }
-        1 => {
-            x_3 = rt::lean_unsigned_to_nat(1u32);
-            __frame.own(x_3, 1);
-            __frame.transfer(x_3);
-            return x_3;
-        }
-        2 => {
-            x_4 = rt::lean_unsigned_to_nat(2u32);
-            __frame.own(x_4, 1);
-            __frame.transfer(x_4);
-            return x_4;
-        }
-        _ => rt::lean_internal_panic_unreachable(),
-    }
-}
-
-#[allow(
-    dead_code,
-    non_snake_case,
-    unused_mut,
-    unused_assignments,
-    unused_variables,
-    unreachable_code,
-    clippy::all
-)]
-unsafe fn l_model_settle___closed__0_init() -> Obj {
-    let mut __frame = rt::PanicFrame::new();
-    let mut x_1: u8 = 0;
-    let mut x_2: Obj = rt::lean_box(0);
-    x_1 = 2u8;
-    x_2 = l_model_Pause_ctorIdx(x_1);
-    __frame.own(x_2, 1);
-    rt::check_pending_panic();
-    __frame.transfer(x_2);
-    return x_2;
-}
-#[allow(dead_code, non_snake_case, clippy::all)]
-pub(crate) unsafe fn l_model_settle___closed__0() -> Obj {
-    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
-    if let Some(v) = CELL.with(|c| c.get().copied()) {
-        return v;
-    }
-    let v = l_model_settle___closed__0_init();
-    rt::lean_mark_persistent(v);
-    CELL.with(|c| *c.get_or_init(|| v))
 }
 
 #[allow(
@@ -285,25 +219,28 @@ pub(crate) unsafe fn l_model_blocked(mut x_1: Obj) -> u8 {
     let mut x_3: u8 = 0;
     let mut x_4: Obj = rt::lean_box(0);
     let mut x_5: Obj = rt::lean_box(0);
-    let mut x_6: u8 = 0;
+    let mut x_6: Obj = rt::lean_box(0);
     let mut x_7: u8 = 0;
+    let mut x_8: u8 = 0;
     x_2 = rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
     match x_2 as u32 {
         0 => {
             x_3 = rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 0);
-            x_4 = l_model_Pause_ctorIdx(x_3);
+            x_4 = rt::lean_box(x_3 as usize);
             __frame.own(x_4, 1);
-            rt::check_pending_panic();
-            x_5 = l_model_blocked___closed__0();
-            rt::check_pending_panic();
-            x_6 = rt::lean_nat_dec_eq(x_4, x_5);
+            x_5 = rt::lean_obj_tag_nat(x_4);
+            __frame.own(x_5, 1);
             rt::check_pending_panic();
             __frame.transfer(x_4);
             rt::lean_dec(x_4);
-            match x_6 as u32 {
+            x_6 = rt::lean_unsigned_to_nat(0u32);
+            __frame.own(x_6, 1);
+            x_7 = rt::lean_nat_dec_eq(x_5, x_6);
+            rt::check_pending_panic();
+            match x_7 as u32 {
                 0 => {
-                    x_7 = 1u8;
-                    return x_7;
+                    x_8 = 1u8;
+                    return x_8;
                 }
                 1 => {
                     return x_2;
@@ -325,37 +262,6 @@ pub(crate) unsafe fn l_model_blocked(mut x_1: Obj) -> u8 {
     unused_assignments,
     unused_variables,
     unreachable_code,
-    clippy::all
-)]
-unsafe fn l_model_blocked___closed__0_init() -> Obj {
-    let mut __frame = rt::PanicFrame::new();
-    let mut x_1: u8 = 0;
-    let mut x_2: Obj = rt::lean_box(0);
-    x_1 = 0u8;
-    x_2 = l_model_Pause_ctorIdx(x_1);
-    __frame.own(x_2, 1);
-    rt::check_pending_panic();
-    __frame.transfer(x_2);
-    return x_2;
-}
-#[allow(dead_code, non_snake_case, clippy::all)]
-pub(crate) unsafe fn l_model_blocked___closed__0() -> Obj {
-    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
-    if let Some(v) = CELL.with(|c| c.get().copied()) {
-        return v;
-    }
-    let v = l_model_blocked___closed__0_init();
-    rt::lean_mark_persistent(v);
-    CELL.with(|c| *c.get_or_init(|| v))
-}
-
-#[allow(
-    dead_code,
-    non_snake_case,
-    unused_mut,
-    unused_assignments,
-    unused_variables,
-    unreachable_code,
     unused_unsafe,
     clippy::all
 )]
@@ -366,108 +272,109 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
     let mut x_4: u8 = 0;
     let mut x_5: u8 = 0;
     let mut x_6: u8 = 0;
-    let mut x_8: Obj = rt::lean_box(0);
+    let mut x_7: Obj = rt::lean_box(0);
+    let mut x_8: u8 = 0;
     let mut x_9: u8 = 0;
-    let mut x_10: u8 = 0;
-    let mut x_12: Obj = rt::lean_box(0);
-    let mut x_13: Obj = rt::lean_box(0);
+    let mut x_10: Obj = rt::lean_box(0);
+    let mut x_11: Obj = rt::lean_box(0);
+    let mut x_12: u8 = 0;
+    let mut x_13: u8 = 0;
     let mut x_14: u8 = 0;
     let mut x_15: u8 = 0;
     let mut x_16: u8 = 0;
     let mut x_17: u8 = 0;
-    let mut x_18: u8 = 0;
-    let mut x_19: u8 = 0;
+    let mut x_18: Obj = rt::lean_box(0);
+    let mut x_19: Obj = rt::lean_box(0);
     let mut x_20: Obj = rt::lean_box(0);
-    let mut x_21: Obj = rt::lean_box(0);
-    let mut x_22: u8 = 0;
-    let mut x_24: Obj = rt::lean_box(0);
-    let mut x_25: u8 = 0;
-    let mut x_26: u8 = 0;
-    let mut x_28: Obj = rt::lean_box(0);
-    let mut x_29: Obj = rt::lean_box(0);
-    let mut x_30: Obj = rt::lean_box(0);
+    let mut x_21: u8 = 0;
+    let mut x_22: Obj = rt::lean_box(0);
+    let mut x_23: u8 = 0;
+    let mut x_24: u8 = 0;
+    let mut x_25: Obj = rt::lean_box(0);
+    let mut x_26: Obj = rt::lean_box(0);
+    let mut x_27: Obj = rt::lean_box(0);
+    let mut x_28: u8 = 0;
+    let mut x_29: u8 = 0;
+    let mut x_30: u8 = 0;
     let mut x_31: u8 = 0;
     let mut x_32: u8 = 0;
     let mut x_33: u8 = 0;
-    let mut x_34: u8 = 0;
+    let mut x_34: Obj = rt::lean_box(0);
     let mut x_35: u8 = 0;
     let mut x_36: u8 = 0;
+    let mut x_37: Obj = rt::lean_box(0);
     let mut x_38: Obj = rt::lean_box(0);
     let mut x_39: u8 = 0;
-    let mut x_40: u8 = 0;
-    let mut x_42: Obj = rt::lean_box(0);
-    let mut x_43: Obj = rt::lean_box(0);
+    let mut x_40: Obj = rt::lean_box(0);
+    let mut x_41: Obj = rt::lean_box(0);
+    let mut x_42: u8 = 0;
+    let mut x_43: u8 = 0;
     let mut x_44: u8 = 0;
-    let mut x_46: Obj = rt::lean_box(0);
+    let mut x_45: u8 = 0;
+    let mut x_46: u8 = 0;
     let mut x_47: Obj = rt::lean_box(0);
     let mut x_48: u8 = 0;
     let mut x_49: u8 = 0;
     let mut x_50: u8 = 0;
-    let mut x_51: u8 = 0;
-    let mut x_52: u8 = 0;
-    let mut x_54: Obj = rt::lean_box(0);
+    let mut x_51: Obj = rt::lean_box(0);
+    let mut x_52: Obj = rt::lean_box(0);
+    let mut x_53: Obj = rt::lean_box(0);
+    let mut x_54: u8 = 0;
     let mut x_55: u8 = 0;
     let mut x_56: u8 = 0;
     let mut x_57: u8 = 0;
+    let mut x_58: u8 = 0;
     let mut x_59: Obj = rt::lean_box(0);
-    let mut x_60: Obj = rt::lean_box(0);
-    let mut x_61: Obj = rt::lean_box(0);
+    let mut x_60: u8 = 0;
+    let mut x_61: u8 = 0;
     let mut x_62: u8 = 0;
-    let mut x_63: u8 = 0;
-    let mut x_64: u8 = 0;
+    let mut x_63: Obj = rt::lean_box(0);
+    let mut x_64: Obj = rt::lean_box(0);
     let mut x_65: u8 = 0;
     let mut x_66: u8 = 0;
-    let mut x_68: Obj = rt::lean_box(0);
-    let mut x_69: u8 = 0;
+    let mut x_67: u8 = 0;
+    let mut x_68: u8 = 0;
+    let mut x_69: Obj = rt::lean_box(0);
     let mut x_70: u8 = 0;
     let mut x_71: u8 = 0;
+    let mut x_72: u8 = 0;
     let mut x_73: Obj = rt::lean_box(0);
     let mut x_74: Obj = rt::lean_box(0);
     let mut x_75: u8 = 0;
     let mut x_76: u8 = 0;
     let mut x_77: u8 = 0;
     let mut x_78: u8 = 0;
+    let mut x_79: u8 = 0;
     let mut x_80: Obj = rt::lean_box(0);
     let mut x_81: u8 = 0;
     let mut x_82: u8 = 0;
-    let mut x_83: u8 = 0;
+    let mut x_83: Obj = rt::lean_box(0);
+    let mut x_84: Obj = rt::lean_box(0);
     let mut x_85: Obj = rt::lean_box(0);
-    let mut x_86: Obj = rt::lean_box(0);
+    let mut x_86: u8 = 0;
     let mut x_87: u8 = 0;
     let mut x_88: u8 = 0;
     let mut x_89: u8 = 0;
     let mut x_90: u8 = 0;
-    let mut x_91: u8 = 0;
-    let mut x_93: Obj = rt::lean_box(0);
-    let mut x_94: u8 = 0;
-    let mut x_95: u8 = 0;
+    let mut x_91: Obj = rt::lean_box(0);
+    let mut x_92: u8 = 0;
+    let mut x_93: u8 = 0;
+    let mut x_94: Obj = rt::lean_box(0);
+    let mut x_95: Obj = rt::lean_box(0);
+    let mut x_96: u8 = 0;
     let mut x_97: Obj = rt::lean_box(0);
     let mut x_98: Obj = rt::lean_box(0);
-    let mut x_99: Obj = rt::lean_box(0);
+    let mut x_99: u8 = 0;
     let mut x_100: u8 = 0;
     let mut x_101: u8 = 0;
     let mut x_102: u8 = 0;
-    let mut x_103: u8 = 0;
+    let mut x_103: Obj = rt::lean_box(0);
     let mut x_104: u8 = 0;
+    let mut x_105: u8 = 0;
     let mut x_106: Obj = rt::lean_box(0);
-    let mut x_107: u8 = 0;
-    let mut x_108: u8 = 0;
-    let mut x_110: Obj = rt::lean_box(0);
-    let mut x_111: Obj = rt::lean_box(0);
-    let mut x_112: u8 = 0;
-    let mut x_114: Obj = rt::lean_box(0);
-    let mut x_115: Obj = rt::lean_box(0);
-    let mut x_116: u8 = 0;
-    let mut x_117: u8 = 0;
-    let mut x_118: u8 = 0;
-    let mut x_119: u8 = 0;
-    let mut x_121: Obj = rt::lean_box(0);
-    let mut x_122: u8 = 0;
-    let mut x_123: u8 = 0;
-    let mut x_125: Obj = rt::lean_box(0);
-    let mut x_126: Obj = rt::lean_box(0);
-    let mut x_127: Obj = rt::lean_box(0);
-    let mut x_128: u8 = 0;
+    let mut x_107: Obj = rt::lean_box(0);
+    let mut x_108: Obj = rt::lean_box(0);
+    let mut x_109: u8 = 0;
     let mut __blk: u32 = 0;
     'body: loop {
         match __blk {
@@ -481,14 +388,14 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 3);
                     x_6 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 4);
-                    x_14 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                    match x_14 as u32 {
+                    x_12 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                    match x_12 as u32 {
                         0 => {
                             {
                                 let t_0 = x_1;
-                                let t_1 = x_14;
-                                x_8 = t_0;
-                                x_9 = t_1;
+                                let t_1 = x_12;
+                                x_7 = t_0;
+                                x_8 = t_1;
                             }
                             __blk = 1;
                             continue 'body;
@@ -498,9 +405,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                             rt::lean_dec(x_1);
                             {
                                 let t_0 = rt::lean_box(0);
-                                let t_1 = x_14;
-                                x_8 = t_0;
-                                x_9 = t_1;
+                                let t_1 = x_12;
+                                x_7 = t_0;
+                                x_8 = t_1;
                             }
                             __blk = 1;
                             continue 'body;
@@ -509,47 +416,49 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 1 => {
-                    x_15 =
+                    x_13 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    match x_15 as u32 {
+                    match x_13 as u32 {
                         0 => {
-                            x_16 = rt::lean_ctor_get_uint8(
+                            x_14 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 0,
                             );
-                            x_17 = rt::lean_ctor_get_uint8(
+                            x_15 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 2,
                             );
-                            x_18 = rt::lean_ctor_get_uint8(
+                            x_16 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 3,
                             );
-                            x_19 = rt::lean_ctor_get_uint8(
+                            x_17 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 4,
                             );
-                            x_20 = l_model_Pause_ctorIdx(x_16);
+                            x_18 = rt::lean_box(x_14 as usize);
+                            __frame.own(x_18, 1);
+                            x_19 = rt::lean_obj_tag_nat(x_18);
+                            __frame.own(x_19, 1);
+                            rt::check_pending_panic();
+                            __frame.transfer(x_18);
+                            rt::lean_dec(x_18);
+                            x_20 = rt::lean_unsigned_to_nat(0u32);
                             __frame.own(x_20, 1);
+                            x_21 = rt::lean_nat_dec_eq(x_19, x_20);
                             rt::check_pending_panic();
-                            x_21 = l_model_blocked___closed__0();
-                            rt::check_pending_panic();
-                            x_22 = rt::lean_nat_dec_eq(x_20, x_21);
-                            rt::check_pending_panic();
-                            __frame.transfer(x_20);
-                            rt::lean_dec(x_20);
-                            match x_22 as u32 {
+                            match x_21 as u32 {
                                 0 => {
-                                    x_31 = (rt::spec_panics_enabled()
+                                    x_28 = (rt::spec_panics_enabled()
                                         || !rt::lean_is_exclusive(x_1))
                                         as u8;
-                                    match x_31 as u32 {
+                                    match x_28 as u32 {
                                         0 => {
                                             {
                                                 let t_0 = x_1;
-                                                let t_1 = x_31;
-                                                x_24 = t_0;
-                                                x_25 = t_1;
+                                                let t_1 = x_28;
+                                                x_22 = t_0;
+                                                x_23 = t_1;
                                             }
                                             __blk = 3;
                                             continue 'body;
@@ -559,9 +468,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                                             rt::lean_dec(x_1);
                                             {
                                                 let t_0 = rt::lean_box(0);
-                                                let t_1 = x_31;
-                                                x_24 = t_0;
-                                                x_25 = t_1;
+                                                let t_1 = x_28;
+                                                x_22 = t_0;
+                                                x_23 = t_1;
                                             }
                                             __blk = 3;
                                             continue 'body;
@@ -584,34 +493,34 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 2 => {
-                    x_32 =
+                    x_29 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    match x_32 as u32 {
+                    match x_29 as u32 {
                         0 => {
-                            x_33 = rt::lean_ctor_get_uint8(
+                            x_30 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 0,
                             );
-                            x_34 = rt::lean_ctor_get_uint8(
+                            x_31 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 2,
                             );
-                            x_35 = rt::lean_ctor_get_uint8(
+                            x_32 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 3,
                             );
-                            x_36 = rt::lean_ctor_get_uint8(
+                            x_33 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 4,
                             );
-                            x_48 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                            match x_48 as u32 {
+                            x_42 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                            match x_42 as u32 {
                                 0 => {
                                     {
                                         let t_0 = x_1;
-                                        let t_1 = x_48;
-                                        x_38 = t_0;
-                                        x_39 = t_1;
+                                        let t_1 = x_42;
+                                        x_34 = t_0;
+                                        x_35 = t_1;
                                     }
                                     __blk = 5;
                                     continue 'body;
@@ -621,9 +530,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                                     rt::lean_dec(x_1);
                                     {
                                         let t_0 = rt::lean_box(0);
-                                        let t_1 = x_48;
-                                        x_38 = t_0;
-                                        x_39 = t_1;
+                                        let t_1 = x_42;
+                                        x_34 = t_0;
+                                        x_35 = t_1;
                                     }
                                     __blk = 5;
                                     continue 'body;
@@ -639,34 +548,34 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 3 => {
-                    x_49 =
+                    x_43 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    match x_49 as u32 {
+                    match x_43 as u32 {
                         0 => {
                             __frame.transfer(x_1);
                             return x_1;
                         }
                         1 => {
-                            x_50 = rt::lean_ctor_get_uint8(
+                            x_44 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 2,
                             );
-                            x_51 = rt::lean_ctor_get_uint8(
+                            x_45 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 3,
                             );
-                            x_52 = rt::lean_ctor_get_uint8(
+                            x_46 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 4,
                             );
-                            x_62 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                            match x_62 as u32 {
+                            x_54 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                            match x_54 as u32 {
                                 0 => {
                                     {
                                         let t_0 = x_1;
-                                        let t_1 = x_62;
-                                        x_54 = t_0;
-                                        x_55 = t_1;
+                                        let t_1 = x_54;
+                                        x_47 = t_0;
+                                        x_48 = t_1;
                                     }
                                     __blk = 8;
                                     continue 'body;
@@ -676,9 +585,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                                     rt::lean_dec(x_1);
                                     {
                                         let t_0 = rt::lean_box(0);
-                                        let t_1 = x_62;
-                                        x_54 = t_0;
-                                        x_55 = t_1;
+                                        let t_1 = x_54;
+                                        x_47 = t_0;
+                                        x_48 = t_1;
                                     }
                                     __blk = 8;
                                     continue 'body;
@@ -690,34 +599,34 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 4 => {
-                    x_63 =
+                    x_55 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    match x_63 as u32 {
+                    match x_55 as u32 {
                         0 => {
                             __frame.transfer(x_1);
                             return x_1;
                         }
                         1 => {
-                            x_64 = rt::lean_ctor_get_uint8(
+                            x_56 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 2,
                             );
-                            x_65 = rt::lean_ctor_get_uint8(
+                            x_57 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 3,
                             );
-                            x_66 = rt::lean_ctor_get_uint8(
+                            x_58 = rt::lean_ctor_get_uint8(
                                 x_1,
                                 0 * core::mem::size_of::<usize>() as u32 + 4,
                             );
-                            x_75 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                            match x_75 as u32 {
+                            x_65 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                            match x_65 as u32 {
                                 0 => {
                                     {
                                         let t_0 = x_1;
-                                        let t_1 = x_75;
-                                        x_68 = t_0;
-                                        x_69 = t_1;
+                                        let t_1 = x_65;
+                                        x_59 = t_0;
+                                        x_60 = t_1;
                                     }
                                     __blk = 10;
                                     continue 'body;
@@ -727,9 +636,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                                     rt::lean_dec(x_1);
                                     {
                                         let t_0 = rt::lean_box(0);
-                                        let t_1 = x_75;
-                                        x_68 = t_0;
-                                        x_69 = t_1;
+                                        let t_1 = x_65;
+                                        x_59 = t_0;
+                                        x_60 = t_1;
                                     }
                                     __blk = 10;
                                     continue 'body;
@@ -741,20 +650,20 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 5 => {
-                    x_76 =
+                    x_66 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    x_77 =
+                    x_67 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 3);
-                    x_78 =
+                    x_68 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 4);
-                    x_87 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                    match x_87 as u32 {
+                    x_75 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                    match x_75 as u32 {
                         0 => {
                             {
                                 let t_0 = x_1;
-                                let t_1 = x_87;
-                                x_80 = t_0;
-                                x_81 = t_1;
+                                let t_1 = x_75;
+                                x_69 = t_0;
+                                x_70 = t_1;
                             }
                             __blk = 12;
                             continue 'body;
@@ -764,9 +673,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                             rt::lean_dec(x_1);
                             {
                                 let t_0 = rt::lean_box(0);
-                                let t_1 = x_87;
-                                x_80 = t_0;
-                                x_81 = t_1;
+                                let t_1 = x_75;
+                                x_69 = t_0;
+                                x_70 = t_1;
                             }
                             __blk = 12;
                             continue 'body;
@@ -775,22 +684,22 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 6 => {
-                    x_88 =
+                    x_76 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                    x_89 =
+                    x_77 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    x_90 =
+                    x_78 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 3);
-                    x_91 =
+                    x_79 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 4);
-                    x_100 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                    match x_100 as u32 {
+                    x_86 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                    match x_86 as u32 {
                         0 => {
                             {
                                 let t_0 = x_1;
-                                let t_1 = x_100;
-                                x_93 = t_0;
-                                x_94 = t_1;
+                                let t_1 = x_86;
+                                x_80 = t_0;
+                                x_81 = t_1;
                             }
                             __blk = 14;
                             continue 'body;
@@ -800,9 +709,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                             rt::lean_dec(x_1);
                             {
                                 let t_0 = rt::lean_box(0);
-                                let t_1 = x_100;
-                                x_93 = t_0;
-                                x_94 = t_1;
+                                let t_1 = x_86;
+                                x_80 = t_0;
+                                x_81 = t_1;
                             }
                             __blk = 14;
                             continue 'body;
@@ -811,22 +720,22 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 7 => {
-                    x_101 =
+                    x_87 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                    x_102 =
+                    x_88 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    x_103 =
+                    x_89 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 2);
-                    x_104 =
+                    x_90 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 4);
-                    x_116 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                    match x_116 as u32 {
+                    x_99 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                    match x_99 as u32 {
                         0 => {
                             {
                                 let t_0 = x_1;
-                                let t_1 = x_116;
-                                x_106 = t_0;
-                                x_107 = t_1;
+                                let t_1 = x_99;
+                                x_91 = t_0;
+                                x_92 = t_1;
                             }
                             __blk = 16;
                             continue 'body;
@@ -836,9 +745,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                             rt::lean_dec(x_1);
                             {
                                 let t_0 = rt::lean_box(0);
-                                let t_1 = x_116;
-                                x_106 = t_0;
-                                x_107 = t_1;
+                                let t_1 = x_99;
+                                x_91 = t_0;
+                                x_92 = t_1;
                             }
                             __blk = 16;
                             continue 'body;
@@ -847,20 +756,20 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                     }
                 }
                 8 => {
-                    x_117 =
+                    x_100 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                    x_118 =
+                    x_101 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 1);
-                    x_119 =
+                    x_102 =
                         rt::lean_ctor_get_uint8(x_1, 0 * core::mem::size_of::<usize>() as u32 + 2);
-                    x_128 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                    match x_128 as u32 {
+                    x_109 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                    match x_109 as u32 {
                         0 => {
                             {
                                 let t_0 = x_1;
-                                let t_1 = x_128;
-                                x_121 = t_0;
-                                x_122 = t_1;
+                                let t_1 = x_109;
+                                x_103 = t_0;
+                                x_104 = t_1;
                             }
                             __blk = 19;
                             continue 'body;
@@ -870,9 +779,9 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                             rt::lean_dec(x_1);
                             {
                                 let t_0 = rt::lean_box(0);
-                                let t_1 = x_128;
-                                x_121 = t_0;
-                                x_122 = t_1;
+                                let t_1 = x_109;
+                                x_103 = t_0;
+                                x_104 = t_1;
                             }
                             __blk = 19;
                             continue 'body;
@@ -883,43 +792,43 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 _ => rt::lean_internal_panic_unreachable(),
             },
             1 => {
-                x_10 = 1u8;
-                match x_9 as u32 {
+                x_9 = 1u8;
+                match x_8 as u32 {
                     0 => {
                         {
-                            let t_0 = x_8;
-                            x_12 = t_0;
+                            let t_0 = x_7;
+                            x_10 = t_0;
                         }
                         __blk = 2;
                         continue 'body;
                     }
                     1 => {
-                        x_13 =
+                        x_11 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_13, 1);
+                        __frame.own(x_11, 1);
                         rt::lean_ctor_set_uint8(
-                            x_13,
+                            x_11,
                             0 * core::mem::size_of::<usize>() as u32 + 1,
                             x_3,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_13,
+                            x_11,
                             0 * core::mem::size_of::<usize>() as u32 + 2,
                             x_4,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_13,
+                            x_11,
                             0 * core::mem::size_of::<usize>() as u32 + 3,
                             x_5,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_13,
+                            x_11,
                             0 * core::mem::size_of::<usize>() as u32 + 4,
                             x_6,
                         );
                         {
-                            let t_0 = x_13;
-                            x_12 = t_0;
+                            let t_0 = x_11;
+                            x_10 = t_0;
                         }
                         __blk = 2;
                         continue 'body;
@@ -928,48 +837,48 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             2 => {
-                rt::lean_ctor_set_uint8(x_12, 0 * core::mem::size_of::<usize>() as u32 + 0, x_10);
-                __frame.transfer(x_12);
-                return x_12;
+                rt::lean_ctor_set_uint8(x_10, 0 * core::mem::size_of::<usize>() as u32 + 0, x_9);
+                __frame.transfer(x_10);
+                return x_10;
             }
             3 => {
-                x_26 = 2u8;
-                match x_25 as u32 {
+                x_24 = 2u8;
+                match x_23 as u32 {
                     0 => {
                         {
-                            let t_0 = x_24;
-                            x_28 = t_0;
+                            let t_0 = x_22;
+                            x_25 = t_0;
                         }
                         __blk = 4;
                         continue 'body;
                     }
                     1 => {
-                        x_30 =
+                        x_27 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_30, 1);
+                        __frame.own(x_27, 1);
                         rt::lean_ctor_set_uint8(
-                            x_30,
+                            x_27,
                             0 * core::mem::size_of::<usize>() as u32 + 1,
+                            x_13,
+                        );
+                        rt::lean_ctor_set_uint8(
+                            x_27,
+                            0 * core::mem::size_of::<usize>() as u32 + 2,
                             x_15,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_30,
-                            0 * core::mem::size_of::<usize>() as u32 + 2,
+                            x_27,
+                            0 * core::mem::size_of::<usize>() as u32 + 3,
+                            x_16,
+                        );
+                        rt::lean_ctor_set_uint8(
+                            x_27,
+                            0 * core::mem::size_of::<usize>() as u32 + 4,
                             x_17,
                         );
-                        rt::lean_ctor_set_uint8(
-                            x_30,
-                            0 * core::mem::size_of::<usize>() as u32 + 3,
-                            x_18,
-                        );
-                        rt::lean_ctor_set_uint8(
-                            x_30,
-                            0 * core::mem::size_of::<usize>() as u32 + 4,
-                            x_19,
-                        );
                         {
-                            let t_0 = x_30;
-                            x_28 = t_0;
+                            let t_0 = x_27;
+                            x_25 = t_0;
                         }
                         __blk = 4;
                         continue 'body;
@@ -978,56 +887,56 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             4 => {
-                rt::lean_ctor_set_uint8(x_28, 0 * core::mem::size_of::<usize>() as u32 + 0, x_26);
-                __frame.transfer(x_28);
-                x_29 = l_model_settle(x_28);
-                __frame.own(x_29, 1);
+                rt::lean_ctor_set_uint8(x_25, 0 * core::mem::size_of::<usize>() as u32 + 0, x_24);
+                __frame.transfer(x_25);
+                x_26 = l_model_settle(x_25);
+                __frame.own(x_26, 1);
                 rt::check_pending_panic();
-                __frame.transfer(x_29);
-                return x_29;
+                __frame.transfer(x_26);
+                return x_26;
             }
             5 => {
-                x_40 = 1u8;
-                match x_35 as u32 {
-                    0 => match x_39 as u32 {
+                x_36 = 1u8;
+                match x_32 as u32 {
+                    0 => match x_35 as u32 {
                         0 => {
                             {
-                                let t_0 = x_38;
-                                x_42 = t_0;
+                                let t_0 = x_34;
+                                x_37 = t_0;
                             }
                             __blk = 6;
                             continue 'body;
                         }
                         1 => {
-                            x_43 = rt::lean_alloc_ctor(
+                            x_38 = rt::lean_alloc_ctor(
                                 0,
                                 0,
                                 0 * core::mem::size_of::<usize>() as u32 + 5,
                             );
-                            __frame.own(x_43, 1);
+                            __frame.own(x_38, 1);
                             rt::lean_ctor_set_uint8(
-                                x_43,
+                                x_38,
                                 0 * core::mem::size_of::<usize>() as u32 + 0,
+                                x_30,
+                            );
+                            rt::lean_ctor_set_uint8(
+                                x_38,
+                                0 * core::mem::size_of::<usize>() as u32 + 2,
+                                x_31,
+                            );
+                            rt::lean_ctor_set_uint8(
+                                x_38,
+                                0 * core::mem::size_of::<usize>() as u32 + 3,
+                                x_32,
+                            );
+                            rt::lean_ctor_set_uint8(
+                                x_38,
+                                0 * core::mem::size_of::<usize>() as u32 + 4,
                                 x_33,
                             );
-                            rt::lean_ctor_set_uint8(
-                                x_43,
-                                0 * core::mem::size_of::<usize>() as u32 + 2,
-                                x_34,
-                            );
-                            rt::lean_ctor_set_uint8(
-                                x_43,
-                                0 * core::mem::size_of::<usize>() as u32 + 3,
-                                x_35,
-                            );
-                            rt::lean_ctor_set_uint8(
-                                x_43,
-                                0 * core::mem::size_of::<usize>() as u32 + 4,
-                                x_36,
-                            );
                             {
-                                let t_0 = x_43;
-                                x_42 = t_0;
+                                let t_0 = x_38;
+                                x_37 = t_0;
                             }
                             __blk = 6;
                             continue 'body;
@@ -1035,36 +944,36 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                         _ => rt::lean_internal_panic_unreachable(),
                     },
                     1 => {
-                        x_44 = 1u8;
-                        match x_39 as u32 {
+                        x_39 = 1u8;
+                        match x_35 as u32 {
                             0 => {
                                 {
-                                    let t_0 = x_38;
-                                    x_46 = t_0;
+                                    let t_0 = x_34;
+                                    x_40 = t_0;
                                 }
                                 __blk = 7;
                                 continue 'body;
                             }
                             1 => {
-                                x_47 = rt::lean_alloc_ctor(
+                                x_41 = rt::lean_alloc_ctor(
                                     0,
                                     0,
                                     0 * core::mem::size_of::<usize>() as u32 + 5,
                                 );
-                                __frame.own(x_47, 1);
+                                __frame.own(x_41, 1);
                                 rt::lean_ctor_set_uint8(
-                                    x_47,
+                                    x_41,
                                     0 * core::mem::size_of::<usize>() as u32 + 2,
-                                    x_34,
+                                    x_31,
                                 );
                                 rt::lean_ctor_set_uint8(
-                                    x_47,
+                                    x_41,
                                     0 * core::mem::size_of::<usize>() as u32 + 3,
-                                    x_35,
+                                    x_32,
                                 );
                                 {
-                                    let t_0 = x_47;
-                                    x_46 = t_0;
+                                    let t_0 = x_41;
+                                    x_40 = t_0;
                                 }
                                 __blk = 7;
                                 continue 'body;
@@ -1076,51 +985,51 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             6 => {
-                rt::lean_ctor_set_uint8(x_42, 0 * core::mem::size_of::<usize>() as u32 + 1, x_40);
-                __frame.transfer(x_42);
-                return x_42;
+                rt::lean_ctor_set_uint8(x_37, 0 * core::mem::size_of::<usize>() as u32 + 1, x_36);
+                __frame.transfer(x_37);
+                return x_37;
             }
             7 => {
-                rt::lean_ctor_set_uint8(x_46, 0 * core::mem::size_of::<usize>() as u32 + 0, x_44);
-                rt::lean_ctor_set_uint8(x_46, 0 * core::mem::size_of::<usize>() as u32 + 1, x_40);
-                rt::lean_ctor_set_uint8(x_46, 0 * core::mem::size_of::<usize>() as u32 + 4, x_40);
-                __frame.transfer(x_46);
-                return x_46;
+                rt::lean_ctor_set_uint8(x_40, 0 * core::mem::size_of::<usize>() as u32 + 0, x_39);
+                rt::lean_ctor_set_uint8(x_40, 0 * core::mem::size_of::<usize>() as u32 + 1, x_36);
+                rt::lean_ctor_set_uint8(x_40, 0 * core::mem::size_of::<usize>() as u32 + 4, x_36);
+                __frame.transfer(x_40);
+                return x_40;
             }
             8 => {
-                x_56 = 2u8;
-                x_57 = 0u8;
-                match x_55 as u32 {
+                x_49 = 2u8;
+                x_50 = 0u8;
+                match x_48 as u32 {
                     0 => {
                         {
-                            let t_0 = x_54;
-                            x_59 = t_0;
+                            let t_0 = x_47;
+                            x_51 = t_0;
                         }
                         __blk = 9;
                         continue 'body;
                     }
                     1 => {
-                        x_61 =
+                        x_53 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_61, 1);
+                        __frame.own(x_53, 1);
                         rt::lean_ctor_set_uint8(
-                            x_61,
+                            x_53,
                             0 * core::mem::size_of::<usize>() as u32 + 2,
-                            x_50,
+                            x_44,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_61,
+                            x_53,
                             0 * core::mem::size_of::<usize>() as u32 + 3,
-                            x_51,
+                            x_45,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_61,
+                            x_53,
                             0 * core::mem::size_of::<usize>() as u32 + 4,
-                            x_52,
+                            x_46,
                         );
                         {
-                            let t_0 = x_61;
-                            x_59 = t_0;
+                            let t_0 = x_53;
+                            x_51 = t_0;
                         }
                         __blk = 9;
                         continue 'body;
@@ -1129,49 +1038,49 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             9 => {
-                rt::lean_ctor_set_uint8(x_59, 0 * core::mem::size_of::<usize>() as u32 + 0, x_56);
-                rt::lean_ctor_set_uint8(x_59, 0 * core::mem::size_of::<usize>() as u32 + 1, x_57);
-                __frame.transfer(x_59);
-                x_60 = l_model_settle(x_59);
-                __frame.own(x_60, 1);
+                rt::lean_ctor_set_uint8(x_51, 0 * core::mem::size_of::<usize>() as u32 + 0, x_49);
+                rt::lean_ctor_set_uint8(x_51, 0 * core::mem::size_of::<usize>() as u32 + 1, x_50);
+                __frame.transfer(x_51);
+                x_52 = l_model_settle(x_51);
+                __frame.own(x_52, 1);
                 rt::check_pending_panic();
-                __frame.transfer(x_60);
-                return x_60;
+                __frame.transfer(x_52);
+                return x_52;
             }
             10 => {
-                x_70 = 1u8;
-                x_71 = 0u8;
-                match x_69 as u32 {
+                x_61 = 1u8;
+                x_62 = 0u8;
+                match x_60 as u32 {
                     0 => {
                         {
-                            let t_0 = x_68;
-                            x_73 = t_0;
+                            let t_0 = x_59;
+                            x_63 = t_0;
                         }
                         __blk = 11;
                         continue 'body;
                     }
                     1 => {
-                        x_74 =
+                        x_64 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_74, 1);
+                        __frame.own(x_64, 1);
                         rt::lean_ctor_set_uint8(
-                            x_74,
-                            0 * core::mem::size_of::<usize>() as u32 + 2,
                             x_64,
+                            0 * core::mem::size_of::<usize>() as u32 + 2,
+                            x_56,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_74,
+                            x_64,
                             0 * core::mem::size_of::<usize>() as u32 + 3,
-                            x_65,
+                            x_57,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_74,
+                            x_64,
                             0 * core::mem::size_of::<usize>() as u32 + 4,
-                            x_66,
+                            x_58,
                         );
                         {
-                            let t_0 = x_74;
-                            x_73 = t_0;
+                            let t_0 = x_64;
+                            x_63 = t_0;
                         }
                         __blk = 11;
                         continue 'body;
@@ -1180,45 +1089,45 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             11 => {
-                rt::lean_ctor_set_uint8(x_73, 0 * core::mem::size_of::<usize>() as u32 + 0, x_70);
-                rt::lean_ctor_set_uint8(x_73, 0 * core::mem::size_of::<usize>() as u32 + 1, x_71);
-                __frame.transfer(x_73);
-                return x_73;
+                rt::lean_ctor_set_uint8(x_63, 0 * core::mem::size_of::<usize>() as u32 + 0, x_61);
+                rt::lean_ctor_set_uint8(x_63, 0 * core::mem::size_of::<usize>() as u32 + 1, x_62);
+                __frame.transfer(x_63);
+                return x_63;
             }
             12 => {
-                x_82 = 1u8;
-                x_83 = 1u8;
-                match x_81 as u32 {
+                x_71 = 1u8;
+                x_72 = 1u8;
+                match x_70 as u32 {
                     0 => {
                         {
-                            let t_0 = x_80;
-                            x_85 = t_0;
+                            let t_0 = x_69;
+                            x_73 = t_0;
                         }
                         __blk = 13;
                         continue 'body;
                     }
                     1 => {
-                        x_86 =
+                        x_74 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_86, 1);
+                        __frame.own(x_74, 1);
                         rt::lean_ctor_set_uint8(
-                            x_86,
+                            x_74,
                             0 * core::mem::size_of::<usize>() as u32 + 1,
-                            x_76,
+                            x_66,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_86,
+                            x_74,
                             0 * core::mem::size_of::<usize>() as u32 + 3,
-                            x_77,
+                            x_67,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_86,
+                            x_74,
                             0 * core::mem::size_of::<usize>() as u32 + 4,
-                            x_78,
+                            x_68,
                         );
                         {
-                            let t_0 = x_86;
-                            x_85 = t_0;
+                            let t_0 = x_74;
+                            x_73 = t_0;
                         }
                         __blk = 13;
                         continue 'body;
@@ -1227,49 +1136,49 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             13 => {
-                rt::lean_ctor_set_uint8(x_85, 0 * core::mem::size_of::<usize>() as u32 + 0, x_82);
-                rt::lean_ctor_set_uint8(x_85, 0 * core::mem::size_of::<usize>() as u32 + 2, x_83);
-                __frame.transfer(x_85);
-                return x_85;
+                rt::lean_ctor_set_uint8(x_73, 0 * core::mem::size_of::<usize>() as u32 + 0, x_71);
+                rt::lean_ctor_set_uint8(x_73, 0 * core::mem::size_of::<usize>() as u32 + 2, x_72);
+                __frame.transfer(x_73);
+                return x_73;
             }
             14 => {
-                x_95 = 0u8;
-                match x_94 as u32 {
+                x_82 = 0u8;
+                match x_81 as u32 {
                     0 => {
                         {
-                            let t_0 = x_93;
-                            x_97 = t_0;
+                            let t_0 = x_80;
+                            x_83 = t_0;
                         }
                         __blk = 15;
                         continue 'body;
                     }
                     1 => {
-                        x_99 =
+                        x_85 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_99, 1);
+                        __frame.own(x_85, 1);
                         rt::lean_ctor_set_uint8(
-                            x_99,
+                            x_85,
                             0 * core::mem::size_of::<usize>() as u32 + 0,
-                            x_88,
+                            x_76,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_99,
+                            x_85,
                             0 * core::mem::size_of::<usize>() as u32 + 1,
-                            x_89,
+                            x_77,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_99,
+                            x_85,
                             0 * core::mem::size_of::<usize>() as u32 + 3,
-                            x_90,
+                            x_78,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_99,
+                            x_85,
                             0 * core::mem::size_of::<usize>() as u32 + 4,
-                            x_91,
+                            x_79,
                         );
                         {
-                            let t_0 = x_99;
-                            x_97 = t_0;
+                            let t_0 = x_85;
+                            x_83 = t_0;
                         }
                         __blk = 15;
                         continue 'body;
@@ -1278,56 +1187,56 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             15 => {
-                rt::lean_ctor_set_uint8(x_97, 0 * core::mem::size_of::<usize>() as u32 + 2, x_95);
-                __frame.transfer(x_97);
-                x_98 = l_model_settle(x_97);
-                __frame.own(x_98, 1);
+                rt::lean_ctor_set_uint8(x_83, 0 * core::mem::size_of::<usize>() as u32 + 2, x_82);
+                __frame.transfer(x_83);
+                x_84 = l_model_settle(x_83);
+                __frame.own(x_84, 1);
                 rt::check_pending_panic();
-                __frame.transfer(x_98);
-                return x_98;
+                __frame.transfer(x_84);
+                return x_84;
             }
             16 => {
-                x_108 = 1u8;
-                match x_102 as u32 {
-                    0 => match x_107 as u32 {
+                x_93 = 1u8;
+                match x_88 as u32 {
+                    0 => match x_92 as u32 {
                         0 => {
                             {
-                                let t_0 = x_106;
-                                x_110 = t_0;
+                                let t_0 = x_91;
+                                x_94 = t_0;
                             }
                             __blk = 17;
                             continue 'body;
                         }
                         1 => {
-                            x_111 = rt::lean_alloc_ctor(
+                            x_95 = rt::lean_alloc_ctor(
                                 0,
                                 0,
                                 0 * core::mem::size_of::<usize>() as u32 + 5,
                             );
-                            __frame.own(x_111, 1);
+                            __frame.own(x_95, 1);
                             rt::lean_ctor_set_uint8(
-                                x_111,
+                                x_95,
                                 0 * core::mem::size_of::<usize>() as u32 + 0,
-                                x_101,
+                                x_87,
                             );
                             rt::lean_ctor_set_uint8(
-                                x_111,
+                                x_95,
                                 0 * core::mem::size_of::<usize>() as u32 + 1,
-                                x_102,
+                                x_88,
                             );
                             rt::lean_ctor_set_uint8(
-                                x_111,
+                                x_95,
                                 0 * core::mem::size_of::<usize>() as u32 + 2,
-                                x_103,
+                                x_89,
                             );
                             rt::lean_ctor_set_uint8(
-                                x_111,
+                                x_95,
                                 0 * core::mem::size_of::<usize>() as u32 + 4,
-                                x_104,
+                                x_90,
                             );
                             {
-                                let t_0 = x_111;
-                                x_110 = t_0;
+                                let t_0 = x_95;
+                                x_94 = t_0;
                             }
                             __blk = 17;
                             continue 'body;
@@ -1335,36 +1244,36 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                         _ => rt::lean_internal_panic_unreachable(),
                     },
                     1 => {
-                        x_112 = 1u8;
-                        match x_107 as u32 {
+                        x_96 = 1u8;
+                        match x_92 as u32 {
                             0 => {
                                 {
-                                    let t_0 = x_106;
-                                    x_114 = t_0;
+                                    let t_0 = x_91;
+                                    x_97 = t_0;
                                 }
                                 __blk = 18;
                                 continue 'body;
                             }
                             1 => {
-                                x_115 = rt::lean_alloc_ctor(
+                                x_98 = rt::lean_alloc_ctor(
                                     0,
                                     0,
                                     0 * core::mem::size_of::<usize>() as u32 + 5,
                                 );
-                                __frame.own(x_115, 1);
+                                __frame.own(x_98, 1);
                                 rt::lean_ctor_set_uint8(
-                                    x_115,
+                                    x_98,
                                     0 * core::mem::size_of::<usize>() as u32 + 1,
-                                    x_102,
+                                    x_88,
                                 );
                                 rt::lean_ctor_set_uint8(
-                                    x_115,
+                                    x_98,
                                     0 * core::mem::size_of::<usize>() as u32 + 2,
-                                    x_103,
+                                    x_89,
                                 );
                                 {
-                                    let t_0 = x_115;
-                                    x_114 = t_0;
+                                    let t_0 = x_98;
+                                    x_97 = t_0;
                                 }
                                 __blk = 18;
                                 continue 'body;
@@ -1376,50 +1285,50 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             17 => {
-                rt::lean_ctor_set_uint8(x_110, 0 * core::mem::size_of::<usize>() as u32 + 3, x_108);
-                __frame.transfer(x_110);
-                return x_110;
+                rt::lean_ctor_set_uint8(x_94, 0 * core::mem::size_of::<usize>() as u32 + 3, x_93);
+                __frame.transfer(x_94);
+                return x_94;
             }
             18 => {
-                rt::lean_ctor_set_uint8(x_114, 0 * core::mem::size_of::<usize>() as u32 + 0, x_112);
-                rt::lean_ctor_set_uint8(x_114, 0 * core::mem::size_of::<usize>() as u32 + 3, x_108);
-                rt::lean_ctor_set_uint8(x_114, 0 * core::mem::size_of::<usize>() as u32 + 4, x_108);
-                __frame.transfer(x_114);
-                return x_114;
+                rt::lean_ctor_set_uint8(x_97, 0 * core::mem::size_of::<usize>() as u32 + 0, x_96);
+                rt::lean_ctor_set_uint8(x_97, 0 * core::mem::size_of::<usize>() as u32 + 3, x_93);
+                rt::lean_ctor_set_uint8(x_97, 0 * core::mem::size_of::<usize>() as u32 + 4, x_93);
+                __frame.transfer(x_97);
+                return x_97;
             }
             19 => {
-                x_123 = 0u8;
-                match x_122 as u32 {
+                x_105 = 0u8;
+                match x_104 as u32 {
                     0 => {
                         {
-                            let t_0 = x_121;
-                            x_125 = t_0;
+                            let t_0 = x_103;
+                            x_106 = t_0;
                         }
                         __blk = 20;
                         continue 'body;
                     }
                     1 => {
-                        x_127 =
+                        x_108 =
                             rt::lean_alloc_ctor(0, 0, 0 * core::mem::size_of::<usize>() as u32 + 5);
-                        __frame.own(x_127, 1);
+                        __frame.own(x_108, 1);
                         rt::lean_ctor_set_uint8(
-                            x_127,
+                            x_108,
                             0 * core::mem::size_of::<usize>() as u32 + 0,
-                            x_117,
+                            x_100,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_127,
+                            x_108,
                             0 * core::mem::size_of::<usize>() as u32 + 1,
-                            x_118,
+                            x_101,
                         );
                         rt::lean_ctor_set_uint8(
-                            x_127,
+                            x_108,
                             0 * core::mem::size_of::<usize>() as u32 + 2,
-                            x_119,
+                            x_102,
                         );
                         {
-                            let t_0 = x_127;
-                            x_125 = t_0;
+                            let t_0 = x_108;
+                            x_106 = t_0;
                         }
                         __blk = 20;
                         continue 'body;
@@ -1428,14 +1337,14 @@ pub(crate) unsafe fn l_model_step(mut x_1: Obj, mut x_2: u8) -> Obj {
                 }
             }
             20 => {
-                rt::lean_ctor_set_uint8(x_125, 0 * core::mem::size_of::<usize>() as u32 + 3, x_123);
-                rt::lean_ctor_set_uint8(x_125, 0 * core::mem::size_of::<usize>() as u32 + 4, x_123);
-                __frame.transfer(x_125);
-                x_126 = l_model_settle(x_125);
-                __frame.own(x_126, 1);
+                rt::lean_ctor_set_uint8(x_106, 0 * core::mem::size_of::<usize>() as u32 + 3, x_105);
+                rt::lean_ctor_set_uint8(x_106, 0 * core::mem::size_of::<usize>() as u32 + 4, x_105);
+                __frame.transfer(x_106);
+                x_107 = l_model_settle(x_106);
+                __frame.own(x_107, 1);
                 rt::check_pending_panic();
-                __frame.transfer(x_126);
-                return x_126;
+                __frame.transfer(x_107);
+                return x_107;
             }
             _ => rt::lean_internal_panic_unreachable(),
         }
@@ -1458,6 +1367,7 @@ pub(crate) unsafe fn l_model_wellFormed(mut x_1: Obj) -> u8 {
     let mut x_3: u8 = 0;
     let mut x_4: u8 = 0;
     let mut x_5: u8 = 0;
+    let mut x_6: Obj = rt::lean_box(0);
     let mut x_7: Obj = rt::lean_box(0);
     let mut x_8: Obj = rt::lean_box(0);
     let mut x_9: u8 = 0;
@@ -1492,15 +1402,17 @@ pub(crate) unsafe fn l_model_wellFormed(mut x_1: Obj) -> u8 {
                 }
             }
             1 => {
-                x_7 = l_model_Pause_ctorIdx(x_2);
+                x_6 = rt::lean_box(x_2 as usize);
+                __frame.own(x_6, 1);
+                x_7 = rt::lean_obj_tag_nat(x_6);
                 __frame.own(x_7, 1);
                 rt::check_pending_panic();
-                x_8 = l_model_settle___closed__0();
-                rt::check_pending_panic();
+                __frame.transfer(x_6);
+                rt::lean_dec(x_6);
+                x_8 = rt::lean_unsigned_to_nat(2u32);
+                __frame.own(x_8, 1);
                 x_9 = rt::lean_nat_dec_eq(x_7, x_8);
                 rt::check_pending_panic();
-                __frame.transfer(x_7);
-                rt::lean_dec(x_7);
                 match x_9 as u32 {
                     0 => {
                         x_10 = 1u8;
