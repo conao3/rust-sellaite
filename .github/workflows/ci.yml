@@ -49,8 +49,9 @@ jobs:
       - uses: actions/cache@v6.1.0
         with:
           path: audit/.lake
-          key: audit-${{ runner.os }}-${{ hashFiles('flake.lock', 'audit/**', '.leanfran/**', 'leanfran.lock') }}
-          restore-keys: audit-${{ runner.os }}-
+          key: audit-${{ runner.os }}-lean-${{ hashFiles('audit/lean-toolchain') }}-leanassay-${{ hashFiles('audit/lakefile.toml', 'audit/lake-manifest.json') }}-nix-${{ hashFiles('flake.lock') }}-${{ hashFiles('audit/**', '.leanfran/**', 'leanfran.lock') }}
+          restore-keys: |
+            audit-${{ runner.os }}-lean-${{ hashFiles('audit/lean-toolchain') }}-leanassay-${{ hashFiles('audit/lakefile.toml', 'audit/lake-manifest.json') }}-nix-${{ hashFiles('flake.lock') }}-
       - name: Check formatting, dependencies, proofs, and tests
         run: nix develop --command make check
       - name: Audit theorems with leanassay
